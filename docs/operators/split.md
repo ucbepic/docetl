@@ -265,3 +265,58 @@ Split is typically followed by a map over each chunk and a reduce per original d
 4. **Mind the Order**: If chunk order matters for your analysis, set `associative: false` in subsequent reduce operations.
 
 5. **Combine Methods**: For very large documents, first split into large sections using delimiters, then apply token count splitting so no chunk exceeds model limits.
+
+## LLM Method
+
+Use `method: llm` to find topic boundaries from instructions instead of fixed token
+counts. Set a top-level `model` explicitly and provide `split_criteria_prompt` in
+`method_kwargs`. The prompt supports strict Jinja rendering with the source
+record as `input`; plain text instructions work too.
+
+```yaml
+- name: split_by_topic
+  type: split
+  split_key: transcript
+  method: llm
+  model: gpt-4o-mini
+  method_kwargs:
+    split_criteria_prompt: "Start a new chunk whenever the discussion moves to a new agenda item."
+    window_tokens: 4000
+    overlap_tokens: 200
+    max_chunk_tokens: 6000
+    max_calls_per_doc: 50
+```
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `split_criteria_prompt` | Required | Instructions for choosing new chunks. |
+| `window_tokens` | `4000` | Tokens ahead of the cursor per request. |
+| `overlap_tokens` | `200` | Prior context tokens, strictly less than `window_tokens`. |
+| `max_chunk_tokens` | `6000` | Token-count fallback size for oversized chunks. |
+| `max_calls_per_doc` | `50` | Maximum requests per document. |
+| `min_chunk_chars` | `1` | A boundary must lie more than this many characters past the cursor. |
+
+Counts must be positive integers, except `overlap_tokens`, which may be zero.
+Unknown method options are rejected. Models starting with `quail/` are not
+supported because that engine's proposed strict mode is incompatible with this
+method.
+
+Each request receives an overlapping text window, a cursor marker, and notes
+from the preceding request. The model returns the first 5–10 words of confident
+new chunks and updated notes. Phrases are matched forward within the window,
+first verbatim, then with case and whitespace normalization, then by fuzzy
+alignment with a score of at least 90. Repeated phrases use the first occurrence
+after the preceding boundary. Boundaries snap back to word starts; the original
+text is retained, including whitespace.
+
+If no usable boundary is returned, traversal advances to a newline or sentence
+end where available, keeping the current chunk open. Malformed responses are
+logged and treated as no boundary. At the request cap, the remaining text is
+retained. Oversized chunks, including this remainder, use the existing
+`token_count` method. Empty documents produce one empty chunk.
+
+Requests within a document are sequential; documents may run concurrently up to
+`max_threads`. Execution returns the sum of request costs. Requests use DocETL's
+normal response cache; `bypass_cache` and `litellm_completion_kwargs` are passed
+through. Output fields and one-based chunk numbering match the other split
+methods, so the result can feed a gather operation directly.

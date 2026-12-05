@@ -13,7 +13,7 @@ from docetl.operations.utils import strict_render
 from docetl.operations.utils.api import (
     DEFAULT_DECISION_NOUL_INSTRUCTIONS,
     OutputMode,
-    is_decision_model,
+    uses_decision_model,
 )
 
 # Re-exported for backwards compatibility; the canonical definition now lives in
@@ -24,6 +24,43 @@ from docetl.operations.utils.cascade_runner import (  # noqa: F401
 )
 from docetl.progress.tracker import active_tracker
 
+# Map/filter options that have no meaning on a decision model (config key ->
+# reason). They are rejected rather than silently ignored.
+_DECISION_UNSUPPORTED_OPTIONS = {
+    "gleaning": "decision models return calibrated probabilities, not generative text",
+    "agent": "decision models cannot drive an agent",
+    "validate": "there is no generated output to validate or retry",
+    "pdf_url_key": "the PDF would not be sent to the decision model",
+    "retriever": "retrieved context would not be sent to the decision model",
+    "enable_observability": "there is no prompt/response transcript to record",
+    "batch_prompt": "decision models evaluate one row per call",
+    "tools": "decision models cannot call tools",
+    "calibrate": "calibration context would not be sent to the decision model",
+}
+
+
+def _decision_unsupported(config: dict[str, Any]) -> list[str]:
+    """Problems that make *config* unusable on a decision-model filter."""
+    problems = [
+        f"'{key}' ({why})"
+        for key, why in _DECISION_UNSUPPORTED_OPTIONS.items()
+        if config.get(key)
+    ]
+    if "_short_explanation" in ((config.get("output") or {}).get("schema") or {}):
+        problems.append(
+            "'_short_explanation' in output.schema (decision models do not "
+            "generate explanations)"
+        )
+    return problems
+
+
+def _decision_unsupported_error(name: str, problems: list[str]) -> ValueError:
+    return ValueError(
+        f"Filter '{name}' uses a decision model, which does not support: "
+        + "; ".join(problems)
+        + ". Remove these options or use a chat model."
+    )
+
 
 class FilterOperation(MapOperation, CascadeMixin):
     class schema(MapOperation.schema):
@@ -31,6 +68,9 @@ class FilterOperation(MapOperation, CascadeMixin):
         prompt: str
         output: dict[str, Any]
         cascade: CascadeConfig | None = None
+        # Force (true) or forbid (false) the decision-model path; when unset
+        # the model name is auto-detected. Needed for gateway aliases.
+        decision_model: bool | None = None
 
         @model_validator(mode="after")
         def validate_cascade_inputs(self):
@@ -57,21 +97,22 @@ class FilterOperation(MapOperation, CascadeMixin):
 
         @model_validator(mode="after")
         def validate_decision_model_constraints(self):
-            if self.model and is_decision_model(self.model):
-                if self.gleaning is not None:
-                    raise ValueError(
-                        "Decision models do not support 'gleaning' (they return "
-                        "calibrated probabilities, not generative text)."
-                    )
-                if self.agent is not None:
-                    raise ValueError(
-                        "Decision models cannot be combined with 'agent'."
-                    )
-                if "_short_explanation" in (self.output or {}).get("schema", {}):
-                    raise ValueError(
-                        "Decision models do not support '_short_explanation' in "
-                        "output.schema."
-                    )
+            # When the decision model only comes from the pipeline's
+            # default_model it is not visible here; _execute_decision repeats
+            # this check at run time.
+            if uses_decision_model({"decision_model": self.decision_model}, self.model):
+                problems = _decision_unsupported(
+                    {
+                        **{
+                            key: getattr(self, key, None)
+                            for key in _DECISION_UNSUPPORTED_OPTIONS
+                        },
+                        "validate": self.validation_rules,
+                        "output": self.output,
+                    }
+                )
+                if problems:
+                    raise _decision_unsupported_error(self.name, problems)
             return self
 
         @model_validator(mode="after")
@@ -179,7 +220,7 @@ class FilterOperation(MapOperation, CascadeMixin):
             if self.config.get("cascade") and not is_build:
                 return self._execute_cascade(input_data)
             model = self.config.get("model", self.default_model)
-            if is_decision_model(model):
+            if uses_decision_model(self.config, model):
                 return self._execute_decision(input_data, model)
             return super().execute(input_data)
         finally:
@@ -189,51 +230,88 @@ class FilterOperation(MapOperation, CascadeMixin):
         self, input_data: list[dict], model: str
     ) -> tuple[list[dict], float]:
         """Run the filter directly via a decision model's ``noul`` primitive."""
+        problems = _decision_unsupported(self.config)
+        if problems:
+            raise _decision_unsupported_error(self.config["name"], problems)
         if not input_data:
             return [], 0.0
 
-        prompt_template = self.config["prompt"]
-        instructions = self.config.get(
-            "decision_instructions", DEFAULT_DECISION_NOUL_INSTRUCTIONS
-        )
-        threshold = float(self.config.get("decision_threshold", 0.5))
-        timeout_seconds = self.config.get("timeout", 120)
-        bypass_cache = self.config.get("bypass_cache", self.bypass_cache)
-        extra_kwargs = self.config.get("litellm_completion_kwargs", {})
         limit = self.config.get("limit")
+        drop_keys = set(self.config.get("drop_keys") or [])
+        skip_on_error = bool(self.config.get("skip_on_error", False))
+        tracker = active_tracker()
 
-        def _eval_item(item: dict) -> tuple[dict | None, float]:
-            if self.runner.is_cancelled:
-                raise asyncio.CancelledError("Operation was cancelled")
-            rendered = strict_render(prompt_template, {"input": item})
-            keep, _prob, cost = (
-                self.runner.api.classify_with_decision_model_with_cost(
-                    model,
-                    rendered,
-                    instructions=instructions,
-                    positive_label=True,
-                    negative_label=False,
-                    threshold=threshold,
-                    timeout_seconds=timeout_seconds,
-                    bypass_cache=bypass_cache,
-                    extra_kwargs=extra_kwargs,
+        def _eval_item(item: dict) -> tuple[dict | None, bool, float]:
+            try:
+                keep, cost = self._decision_predict(item, model)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if not skip_on_error:
+                    raise
+                self.console.log(
+                    f"[yellow]Skipping item due to decision error: {e}[/yellow]"
                 )
-            )
-            result = dict(item)
-            result[self._filter_key] = bool(keep)
-            handled, _ = self._handle_result(result)
-            return handled, cost
+                if tracker is not None:
+                    tracker.tick()
+                return None, False, 0.0
+            result = {k: v for k, v in item.items() if k not in drop_keys}
+            result[self._filter_key] = keep
+            handled, counts_towards_limit = self._handle_result(result)
+            if tracker is not None:
+                tracker.tick()
+            return handled, counts_towards_limit, cost
+
+        # Without a limit, submit everything at once. With one, submit
+        # limit-sized windows (as MapOperation does) so we stop issuing calls
+        # once enough rows pass; every call that was issued is still costed.
+        workers = self.max_threads or 1
+        window = len(input_data) if limit is None else max(1, limit)
 
         results: list[dict] = []
         total_cost = 0.0
-        with ThreadPoolExecutor(max_workers=self.max_threads) as executor:
-            for handled, cost in executor.map(_eval_item, input_data):
-                total_cost += cost
-                if handled is not None:
-                    results.append(handled)
-                    if limit is not None and len(results) >= limit:
+        kept_count = 0
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            for start in range(0, len(input_data), window):
+                outcomes = list(
+                    executor.map(_eval_item, input_data[start : start + window])
+                )
+                total_cost += sum(cost for _, _, cost in outcomes)
+                for handled, counts_towards_limit, _ in outcomes:
+                    if limit is not None and kept_count >= limit:
                         break
+                    if handled is not None:
+                        results.append(handled)
+                    if counts_towards_limit:
+                        kept_count += 1
+                if limit is not None and kept_count >= limit:
+                    break
         return results, total_cost
+
+    def _decision_predict(self, item: dict, model: str) -> tuple[bool, float]:
+        """Evaluate the filter predicate for one row on a decision model.
+
+        Returns ``(keep, cost)``. Shared by the direct decision path and the
+        cascade oracle so both honor ``decision_instructions`` /
+        ``decision_threshold``.
+        """
+        if self.runner.is_cancelled:
+            raise asyncio.CancelledError("Operation was cancelled")
+        rendered = strict_render(self.config["prompt"], {"input": item})
+        keep, _prob, cost = self.runner.api.classify_with_decision_model_with_cost(
+            model,
+            rendered,
+            instructions=self.config.get(
+                "decision_instructions", DEFAULT_DECISION_NOUL_INSTRUCTIONS
+            ),
+            positive_label=True,
+            negative_label=False,
+            threshold=float(self.config.get("decision_threshold", 0.5)),
+            timeout_seconds=self.config.get("timeout", 120),
+            bypass_cache=self.config.get("bypass_cache", self.bypass_cache),
+            extra_kwargs=self.config.get("litellm_completion_kwargs", {}),
+        )
+        return bool(keep), cost
 
     def _execute_cascade(self, input_data: list[dict]) -> tuple[list[dict], float]:
         """Run the filter as a guarantee-bearing proxy/oracle cascade.
@@ -258,7 +336,16 @@ class FilterOperation(MapOperation, CascadeMixin):
             rendered = strict_render(self.config["prompt"], {"input": item})
             return [{"role": "user", "content": rendered}]
 
+        oracle_is_decision = uses_decision_model(self.config, oracle_model)
+        if oracle_is_decision:
+            problems = _decision_unsupported(self.config)
+            if problems:
+                raise _decision_unsupported_error(self.config["name"], problems)
+
         def oracle_predict(item: dict) -> tuple[bool, float]:
+            if oracle_is_decision:
+                # Decision models have no chat-completion endpoint.
+                return self._decision_predict(item, oracle_model)
             if self.runner.is_cancelled:
                 raise asyncio.CancelledError("Operation was cancelled")
             llm_result = self.runner.api.call_llm(

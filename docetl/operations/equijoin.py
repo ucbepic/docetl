@@ -20,7 +20,7 @@ from docetl.operations.base import BaseOperation
 from docetl.operations.utils import strict_render
 from docetl.operations.utils.api import (
     DEFAULT_DECISION_NOUL_INSTRUCTIONS,
-    is_decision_model,
+    uses_decision_model,
 )
 from docetl.operations.utils.blocking import RuntimeBlockingOptimizer
 from docetl.operations.utils.cascade_runner import CascadeConfig, CascadeMixin
@@ -168,7 +168,7 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
         except Exception as e:
             self.console.log(f"[red]Error rendering prompt: {e}[/red]")
             return False, 0
-        if is_decision_model(model):
+        if uses_decision_model(self.config, model):
             is_match, _prob, cost = (
                 self.runner.api.classify_with_decision_model_with_cost(
                     model,

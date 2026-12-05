@@ -6,13 +6,15 @@ via LiteLLM's unified decision API (`litellm.systemone`).
 from __future__ import annotations
 
 import asyncio
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from docetl.operations.base import BaseOperation, Cardinality
-from docetl.operations.utils import lookup_field, strict_render
+from docetl.operations.utils import strict_render
+from docetl.operations.utils.validation import lookup_field_strict
 from docetl.progress.tracker import active_tracker
 from docetl.utils import extract_input_field_reads
 
@@ -153,7 +155,11 @@ class DecideOperation(BaseOperation):
     @classmethod
     def fields_read(cls, config: dict[str, Any]) -> "frozenset[str] | None":
         if config.get("state_keys"):
-            return frozenset(config["state_keys"])
+            # state_keys are Jinja paths ("meta.title", "items[0].href");
+            # the row field actually read is the root of each path.
+            return frozenset(
+                re.split(r"[.\[]", key)[0] for key in config["state_keys"]
+            )
         if config.get("state") is not None:
             return extract_input_field_reads(config["state"], var="input")
         return None
@@ -189,10 +195,15 @@ class DecideOperation(BaseOperation):
         if state_keys:
             out: dict[str, Any] = {}
             for k in state_keys:
+                # A misspelled or absent key must fail rather than be
+                # judged as a null value.
                 try:
-                    out[k] = lookup_field(item, k)
-                except Exception:
-                    pass
+                    out[k] = lookup_field_strict(item, k)
+                except KeyError as e:
+                    raise ValueError(
+                        f"decide operation '{self.config.get('name')}': state key "
+                        f"'{k}' could not be resolved in the input row"
+                    ) from e
             return out
         return item
 
@@ -204,9 +215,16 @@ class DecideOperation(BaseOperation):
     ) -> dict[str, Any]:
         flat: dict[str, Any] = {}
         for q_name, spec in question_specs.items():
-            ans = answers.get(q_name, {})
+            ans = answers.get(q_name)
+            # A missing answer must not become a confident default (0.0 /
+            # False / None): raise so skip_on_error can handle the row.
+            if not isinstance(ans, dict) or ans.get(spec.type) is None:
+                raise ValueError(
+                    f"Decision model returned no '{spec.type}' answer for "
+                    f"question '{q_name}'; got {ans!r}"
+                )
             if spec.type == "noul":
-                prob = float(ans.get("noul", 0.0))
+                prob = float(ans["noul"])
                 if spec.threshold is not None:
                     flat[q_name] = prob >= spec.threshold
                     if include_scores:
@@ -214,21 +232,21 @@ class DecideOperation(BaseOperation):
                 else:
                     flat[q_name] = prob
             elif spec.type == "choice":
-                flat[q_name] = ans.get("choice")
+                flat[q_name] = ans["choice"]
                 if include_scores:
                     flat[f"{q_name}_confidence"] = ans.get("confidence")
                     flat[f"{q_name}_probabilities"] = dict(
                         ans.get("probabilities") or {}
                     )
             elif spec.type == "score":
-                flat[q_name] = ans.get("score")
+                flat[q_name] = ans["score"]
                 if include_scores:
                     flat[f"{q_name}_confidence"] = ans.get("confidence")
                     flat[f"{q_name}_probabilities"] = dict(
                         ans.get("probabilities") or {}
                     )
             elif spec.type == "box":
-                flat[q_name] = ans.get("box")
+                flat[q_name] = ans["box"]
                 if include_scores:
                     flat[f"{q_name}_confidence"] = ans.get("confidence")
         return flat

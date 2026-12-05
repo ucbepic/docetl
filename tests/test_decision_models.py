@@ -493,3 +493,423 @@ def test_decide_plan_traits_and_selection_pushdown():
     rewrites = apply_rules(plan, [SelectionPushdown()])
     assert len(rewrites) == 1
     assert rewrites[0].rule == "selection_pushdown"
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for review fixes
+# ---------------------------------------------------------------------------
+class _DictCache:
+    """In-memory stand-in for the disk cache (context-manager + get/set)."""
+
+    def __init__(self):
+        self.data = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+
+def _api_runner():
+    return SimpleNamespace(
+        config={},
+        is_cancelled=False,
+        total_token_usage=defaultdict(
+            lambda: {"prompt_tokens": 0, "completion_tokens": 0}
+        ),
+        blocking_acquire=lambda *a, **k: None,
+    )
+
+
+def test_call_decision_model_cache_hit_costs_nothing():
+    api = APIWrapper(_api_runner())
+    fake_resp = DecisionsResponse(
+        model="jev-1.14.0",
+        answers={"q": NoulAnswer(type="noul", noul=0.7)},
+        usage=DecisionsUsage(input_tokens=1000, output_tokens=0),
+    )
+    fake_resp._hidden_params = {"response_cost": 0.002}
+    questions = {"q": {"type": "noul", "instructions": "?"}}
+
+    with patch("docetl.operations.utils.api.cache", _DictCache()), patch(
+        "docetl.operations.utils.api.systemone", return_value=fake_resp
+    ) as mock_so:
+        first = api.call_decision_model("typesafe/jev-1.14.0", {"t": 1}, questions)
+        second = api.call_decision_model("typesafe/jev-1.14.0", {"t": 1}, questions)
+
+    assert mock_so.call_count == 1
+    assert first[1] == pytest.approx(0.002)
+    assert second[0] == first[0]
+    assert second[1] == 0.0
+
+
+def test_call_decision_model_missing_answer_raises_and_is_not_cached():
+    api = APIWrapper(_api_runner())
+    fake_resp = DecisionsResponse(
+        model="jev-1.14.0",
+        answers={"a": NoulAnswer(type="noul", noul=0.7)},
+    )
+    questions = {
+        "a": {"type": "noul", "instructions": "?"},
+        "b": {"type": "noul", "instructions": "?"},
+    }
+    fake_cache = _DictCache()
+    with patch("docetl.operations.utils.api.cache", fake_cache), patch(
+        "docetl.operations.utils.api.systemone", return_value=fake_resp
+    ):
+        with pytest.raises(ValueError, match="no answer"):
+            api.call_decision_model("typesafe/jev-1.14.0", {"t": 1}, questions)
+    assert fake_cache.data == {}
+
+
+def test_filter_cascade_with_decision_oracle_does_not_call_chat_completion():
+    api = FakeDecisionAPI()
+    runner = SimpleNamespace(config={}, api=api, is_cancelled=False)
+    config = {
+        "name": "cascade_decision_oracle",
+        "type": "filter",
+        "prompt": "Doc: {{ input.text }} | gt={{ input.gt }}",
+        "output": {"schema": {"keep": "bool"}},
+        "model": "typesafe/jev-latest",
+        "bypass_cache": True,
+        "cascade": {"proxy_model": "typesafe/jev-1.14.0", "target": 0.9},
+    }
+    op = FilterOperation(runner, config, "typesafe/jev-latest", max_threads=2)
+    data = [{"id": i, "text": f"d{i}", "gt": (i % 2 == 0)} for i in range(200)]
+
+    kept, _cost = op.execute(data)
+    assert api.oracle_calls == 0  # call_llm (chat completion) never used
+    assert [r["id"] for r in kept] == [i for i in range(200) if i % 2 == 0]
+
+
+def test_filter_direct_decision_model_limit_stops_issuing_calls():
+    api = FakeDecisionAPI()
+    runner = SimpleNamespace(config={}, api=api, is_cancelled=False)
+    config = {
+        "name": "limited_filter",
+        "type": "filter",
+        "prompt": "Doc: {{ input.text }} | gt={{ input.gt }}",
+        "output": {"schema": {"keep": "bool"}},
+        "model": "typesafe/jev-latest",
+        "bypass_cache": True,
+        "limit": 3,
+    }
+    op = FilterOperation(runner, config, "typesafe/jev-latest", max_threads=2)
+    data = [{"id": i, "text": f"d{i}", "gt": (i % 2 == 0)} for i in range(1000)]
+
+    kept, cost = op.execute(data)
+    assert [r["id"] for r in kept] == [0, 2, 4]
+    # Windows of limit=3: ids 0-5 are evaluated, nothing beyond.
+    assert api.decision_calls == 6
+    # Every issued call is costed.
+    assert cost == pytest.approx(api.decision_calls * api.decision_cost)
+
+
+def _decide_op(api, **overrides):
+    config = {
+        "name": "d",
+        "type": "decide",
+        "model": "typesafe/jev-latest",
+        "questions": {"spam": {"type": "noul", "instructions": "Spam?", "threshold": 0.5}},
+        **overrides,
+    }
+    runner = SimpleNamespace(config={}, api=api, is_cancelled=False)
+    return DecideOperation(runner, config, "typesafe/jev-latest", max_threads=2)
+
+
+class _AnswerAPI:
+    def __init__(self, answers):
+        self.answers = answers
+        self.states = []
+
+    def call_decision_model(self, model, state, questions, **kwargs):
+        self.states.append(state)
+        return self.answers, 0.001
+
+
+def test_decide_nested_state_keys_read_root_fields_and_resolve():
+    config = {"state_keys": ["meta.title", "items[0].href", "body"]}
+    assert DecideOperation.fields_read(config) == frozenset({"meta", "items", "body"})
+
+    api = _AnswerAPI({"spam": {"type": "noul", "noul": 0.9}})
+    op = _decide_op(api, state_keys=["meta.title"])
+    out, _ = op.execute([{"meta": {"title": "Hi"}}])
+    assert api.states == [{"meta.title": "Hi"}]
+    assert out[0]["spam"] is True
+
+
+def test_decide_unresolved_state_key_raises_or_skips():
+    api = _AnswerAPI({"spam": {"type": "noul", "noul": 0.9}})
+    with pytest.raises(ValueError, match="state key 'meta.titel'"):
+        _decide_op(api, state_keys=["meta.titel"]).execute([{"meta": {"title": "Hi"}}])
+    assert api.states == []  # never sent an empty state to the model
+
+    out, cost = _decide_op(
+        api, state_keys=["meta.titel"], skip_on_error=True
+    ).execute([{"meta": {"title": "Hi"}}])
+    assert out == [] and cost == 0.0
+
+
+@pytest.mark.parametrize("answers", [{}, {"spam": {"type": "noul"}}])
+def test_decide_missing_answer_raises_instead_of_defaulting(answers):
+    with pytest.raises(ValueError, match="no 'noul' answer"):
+        _decide_op(_AnswerAPI(answers)).execute([{"text": "x"}])
+
+    out, _ = _decide_op(_AnswerAPI(answers), skip_on_error=True).execute(
+        [{"text": "x"}]
+    )
+    assert out == []
+
+
+def _decision_filter(api, **overrides):
+    config = {
+        "name": "f",
+        "type": "filter",
+        "prompt": "Doc: {{ input.text }} | gt={{ input.gt }}",
+        "output": {"schema": {"keep": "bool"}},
+        "model": "typesafe/jev-latest",
+        "bypass_cache": True,
+        **overrides,
+    }
+    runner = SimpleNamespace(config={}, api=api, is_cancelled=False)
+    return FilterOperation(runner, config, "typesafe/jev-latest", max_threads=2)
+
+
+def test_filter_decision_model_applies_drop_keys_and_skip_on_error():
+    class FlakyAPI(FakeDecisionAPI):
+        def classify_with_decision_model_with_cost(self, model, state, **kwargs):
+            if "d2 " in state:
+                raise RuntimeError("provider exploded")
+            return super().classify_with_decision_model_with_cost(
+                model, state, **kwargs
+            )
+
+    data = [{"id": i, "text": f"d{i}", "gt": True, "raw": "x"} for i in range(4)]
+
+    with pytest.raises(RuntimeError, match="provider exploded"):
+        _decision_filter(FlakyAPI()).execute(data)
+
+    kept, cost = _decision_filter(
+        FlakyAPI(), drop_keys=["raw"], skip_on_error=True
+    ).execute(data)
+    assert [r["id"] for r in kept] == [0, 1, 3]
+    assert all("raw" not in r and "keep" not in r for r in kept)
+    assert cost == pytest.approx(3 * 0.00004)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"validate": ["output['keep'] in (True, False)"]},
+        {"pdf_url_key": "url"},
+        {"retriever": "docs"},
+        {"enable_observability": True},
+        {"gleaning": {"num_rounds": 1, "validation_prompt": "ok?"}},
+    ],
+)
+def test_filter_decision_model_rejects_unsupported_options(option):
+    key = next(iter(option))
+    base = {
+        "name": "f",
+        "type": "filter",
+        "prompt": "{{ input.text }}",
+        "output": {"schema": {"keep": "bool"}},
+    }
+    # Explicit decision model: rejected at config time.
+    with pytest.raises(ValueError, match=f"does not support: '{key}'"):
+        FilterOperation.schema(**base, model="typesafe/jev-latest", **option)
+    # Decision model only via default_model: rejected at run time, no calls.
+    api = FakeDecisionAPI()
+    runner = SimpleNamespace(config={}, api=api, is_cancelled=False)
+    op = FilterOperation(
+        runner, {**base, "bypass_cache": True, **option}, "typesafe/jev-latest", 2
+    )
+    with pytest.raises(ValueError, match=f"does not support: '{key}'"):
+        op.execute([{"text": "x gt=True"}])
+    assert api.decision_calls == 0 and api.oracle_calls == 0
+    # The same options stay legal on a chat model.
+    FilterOperation.schema(**base, model="gpt-4o-mini", **option)
+
+
+def test_cascade_config_state_keys_and_instructions_rules():
+    with pytest.raises(ValueError, match="requires cascade.proxy_instructions"):
+        CascadeConfig(
+            proxy_model="typesafe/jev-latest", target=0.9, state_keys=["text"]
+        )
+    for extra in ({"state_keys": ["text"], "proxy_instructions": "Relevant?"},
+                  {"proxy_instructions": "Relevant?"}):
+        with pytest.raises(ValueError, match="only apply to a decision-model proxy"):
+            CascadeConfig(proxy_model="gpt-4o-mini", target=0.9, **extra)
+        with pytest.raises(ValueError, match="only apply to a decision-model proxy"):
+            CascadeConfig(
+                proxy_model="typesafe/jev-latest",
+                proxy_mode="logprob",
+                target=0.9,
+                **extra,
+            )
+    # Valid: auto-detected decision proxy, and a gateway alias with explicit mode.
+    CascadeConfig(proxy_model="typesafe/jev-latest", target=0.9)
+    CascadeConfig(
+        proxy_model="litellm_proxy/decision/jev",
+        proxy_mode="decision",
+        target=0.9,
+        state_keys=["text"],
+        proxy_instructions="Relevant?",
+    )
+
+
+def test_decision_model_detection_gateway_prefix_and_explicit_flag():
+    from docetl.operations.utils.api import uses_decision_model
+
+    assert is_decision_model("litellm_proxy/typesafe/jev-latest")
+    assert not is_decision_model("litellm_proxy/decision/jev")  # opaque alias
+    assert uses_decision_model({"decision_model": True}, "litellm_proxy/decision/jev")
+    assert not uses_decision_model({}, "litellm_proxy/decision/jev")
+    assert not uses_decision_model({"decision_model": False}, "typesafe/jev-latest")
+    assert uses_decision_model({}, "typesafe/jev-latest")
+
+    api = FakeDecisionAPI()
+    data = [{"id": i, "text": f"d{i}", "gt": (i % 2 == 0)} for i in range(6)]
+    kept, _ = _decision_filter(
+        api, model="litellm_proxy/decision/jev", decision_model=True
+    ).execute(data)
+    assert [r["id"] for r in kept] == [0, 2, 4]
+    assert api.decision_calls == 6 and api.oracle_calls == 0
+
+
+def test_resolve_and_equijoin_honor_explicit_decision_model_flag():
+    api = FakeDecisionAPI()
+    runner = SimpleNamespace(config={}, api=api, is_cancelled=False)
+    alias = "litellm_proxy/decision/jev"
+    console = SimpleNamespace(log=lambda *a, **k: None, file=io.StringIO())
+
+    resolve_op = ResolveOperation.__new__(ResolveOperation)
+    resolve_op.runner = runner
+    resolve_op.config = {
+        "name": "res",
+        "type": "resolve",
+        "comparison_prompt": "A={{ input1.text }} gt={{ input1.gt }}",
+        "comparison_model": alias,
+        "decision_model": True,
+        "bypass_cache": True,
+    }
+    resolve_op.bypass_cache = True
+    resolve_op.console = console
+    matched, _cost, _ = resolve_op.compare_pair(
+        resolve_op.config["comparison_prompt"], alias, {"text": "a", "gt": True}, {}
+    )
+    assert matched is True
+
+    eq_op = EquijoinOperation.__new__(EquijoinOperation)
+    eq_op.runner = runner
+    eq_op.config = {
+        "name": "eq",
+        "type": "equijoin",
+        "comparison_prompt": "L={{ left.text }} gt={{ left.gt }}",
+        "comparison_model": alias,
+        "decision_model": True,
+        "bypass_cache": True,
+    }
+    eq_op.bypass_cache = True
+    eq_op.console = console
+    matched2, _cost2 = eq_op.compare_pair(
+        eq_op.config["comparison_prompt"], alias, {"text": "l", "gt": False}, {}
+    )
+    assert matched2 is False
+    assert api.decision_calls == 2 and api.oracle_calls == 0
+
+
+def test_call_decision_model_retries_transient_errors():
+    import litellm
+
+    api = APIWrapper(_api_runner())
+    ok = DecisionsResponse(
+        model="jev-1.14.0", answers={"q": NoulAnswer(type="noul", noul=0.7)}
+    )
+    ok._hidden_params = {"response_cost": 0.001}
+    rate = litellm.RateLimitError("slow down", "typesafe", "jev")
+    timeout = litellm.Timeout("timed out", "jev", "typesafe")
+    q = {"q": {"type": "noul", "instructions": "?"}}
+
+    with patch("docetl.operations.utils.api.time.sleep") as sleep, patch(
+        "docetl.operations.utils.api.systemone", side_effect=[rate, timeout, ok]
+    ) as so:
+        answers, cost = api.call_decision_model(
+            "typesafe/jev-1.14.0", "s", q, bypass_cache=True
+        )
+    assert so.call_count == 3
+    assert [c.args[0] for c in sleep.call_args_list] == [4, 1]
+    assert answers["q"]["noul"] == pytest.approx(0.7)
+    assert cost == pytest.approx(0.001)
+
+    # Retries are bounded: a persistent rate limit eventually surfaces.
+    with patch("docetl.operations.utils.api.time.sleep"), patch(
+        "docetl.operations.utils.api.systemone", side_effect=rate
+    ) as so:
+        with pytest.raises(litellm.RateLimitError):
+            api.call_decision_model("typesafe/jev-1.14.0", "s", q, bypass_cache=True)
+    assert so.call_count == 5
+
+    # Non-transient errors are not retried.
+    with patch("docetl.operations.utils.api.time.sleep"), patch(
+        "docetl.operations.utils.api.systemone", side_effect=ValueError("bad request")
+    ) as so:
+        with pytest.raises(ValueError, match="bad request"):
+            api.call_decision_model("typesafe/jev-1.14.0", "s", q, bypass_cache=True)
+    assert so.call_count == 1
+
+
+def test_cascade_decision_state_rejects_unresolved_state_keys():
+    from docetl.operations.utils.cascade_runner import _extract_decision_state
+
+    row = {"meta": {"title": "Hi"}, "body": None}
+    # Nested paths resolve; a present-but-null field is still sent as None.
+    assert _extract_decision_state(row, [], ["meta.title", "body"]) == {
+        "meta.title": "Hi",
+        "body": None,
+    }
+    with pytest.raises(ValueError, match=r"\['meta.titel'\].*the input row"):
+        _extract_decision_state(row, [], ["meta.titel", "body"])
+
+    # Pairs may have different schemas: a key need only resolve on one side.
+    pair = ({"name": "Acme", "city": "NYC"}, {"company": "ACME Inc"})
+    assert _extract_decision_state(pair, [], ["name", "company"]) == {
+        "left": {"name": "Acme"},
+        "right": {"company": "ACME Inc"},
+    }
+    with pytest.raises(ValueError, match=r"\['nmae'\].*either record"):
+        _extract_decision_state(pair, [], ["nmae", "company"])
+
+    # Without state_keys the rendered prompt is the state, as before.
+    assert _extract_decision_state(row, [{"content": "p"}], None) == "p"
+
+
+def test_filter_cascade_misspelled_state_key_fails_before_scoring():
+    api = FakeDecisionAPI()
+    runner = SimpleNamespace(config={}, api=api, is_cancelled=False)
+    config = {
+        "name": "typo_cascade",
+        "type": "filter",
+        "prompt": "Doc: {{ input.text }} | gt={{ input.gt }}",
+        "output": {"schema": {"keep": "bool"}},
+        "model": "gpt-4o",
+        "bypass_cache": True,
+        "cascade": {
+            "proxy_model": "typesafe/jev-latest",
+            "proxy_instructions": "Is this doc relevant?",
+            "state_keys": ["txet", "gt"],
+            "target": 0.9,
+        },
+    }
+    op = FilterOperation(runner, config, "gpt-4o", max_threads=2)
+    data = [{"id": i, "text": f"d{i}", "gt": True} for i in range(20)]
+    with pytest.raises(ValueError, match=r"cascade.state_keys \['txet'\]"):
+        op.execute(data)
+    assert api.decision_calls == 0

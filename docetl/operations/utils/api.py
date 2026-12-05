@@ -15,6 +15,7 @@ from litellm import (
     ModelResponse,
     RateLimitError,
     ServiceUnavailableError,
+    Timeout,
     completion,
     embedding,
     systemone,
@@ -75,6 +76,12 @@ def is_snowflake(model: str) -> bool:
     return "snowflake" in model
 
 
+_GATEWAY_PREFIX = "litellm_proxy/"
+
+# Transient decision-call failures are retried this many times (rate limits
+# with exponential backoff) before the error is surfaced.
+_DECISION_MAX_RETRIES = 4
+
 _DECISION_MODEL_PREFIXES = (
     "typesafe/",
     "laya/",
@@ -89,15 +96,22 @@ def is_decision_model(model: str | None) -> bool:
     Cloudflare Clef, Laya, Bespoke Nimble, Gemini Decision 1).
 
     Checks LiteLLM's model registry (``mode in ("evaluation", "decisions",
-    "decision")``) and falls back to known decision-only provider prefixes.
-    Custom gateway aliases whose mode is unknown to LiteLLM can opt in
-    explicitly via ``proxy_mode="decision"`` on ``CascadeConfig`` or by using
-    the dedicated ``decide`` operation.
+    "decision")``) and falls back to known decision-only provider prefixes,
+    including behind a ``litellm_proxy/`` gateway prefix.
+    Custom gateway aliases whose mode is unknown to LiteLLM (e.g.
+    ``litellm_proxy/decision/jev``) cannot be detected by name; they opt in
+    explicitly via ``decision_model: true`` on the operation (see
+    :func:`uses_decision_model`), ``proxy_mode="decision"`` on
+    ``CascadeConfig``, or by using the dedicated ``decide`` operation.
     """
     if not model:
         return False
     lower = model.lower()
     if lower.startswith(_DECISION_MODEL_PREFIXES):
+        return True
+    if lower.startswith(_GATEWAY_PREFIX) and lower[len(_GATEWAY_PREFIX) :].startswith(
+        _DECISION_MODEL_PREFIXES
+    ):
         return True
     try:
         import litellm
@@ -108,6 +122,19 @@ def is_decision_model(model: str | None) -> bool:
     except Exception:
         pass
     return False
+
+
+def uses_decision_model(config: dict[str, Any] | None, model: str | None) -> bool:
+    """Whether an operation should call *model* through the decision API.
+
+    An explicit ``decision_model: true/false`` in the operation config wins
+    (needed for gateway aliases LiteLLM cannot classify); otherwise fall back
+    to :func:`is_decision_model` name-based detection.
+    """
+    flag = (config or {}).get("decision_model")
+    if flag is not None:
+        return bool(flag)
+    return is_decision_model(model)
 
 
 DEFAULT_DECISION_NOUL_INSTRUCTIONS = (
@@ -1237,23 +1264,62 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
             with cache as c:
                 cached = c.get(key)
             if cached is not None:
-                return cached
+                # A cache hit made no API call, so it costs nothing (matches
+                # call_llm).
+                return cached[0], 0.0
 
-        self.runner.blocking_acquire("llm_call", weight=1)
-        if self.runner.is_cancelled:
-            raise asyncio.CancelledError("Operation was cancelled")
+        approx_num_tokens = approx_count_tokens(
+            [
+                {
+                    "content": json.dumps(
+                        {"state": state, "questions": questions}, default=str
+                    )
+                }
+            ]
+        )
+        attempt = 0
+        while True:
+            self.runner.blocking_acquire("llm_call", weight=1)
+            self.runner.blocking_acquire("llm_tokens", weight=approx_num_tokens)
+            if self.runner.is_cancelled:
+                raise asyncio.CancelledError("Operation was cancelled")
 
-        try:
-            response = systemone(
-                model=model,
-                state=state,
-                questions=questions,
-                timeout=timeout_seconds,
-                **call_kwargs,
-            )
-        except Exception as e:
-            _raise_with_provider_hint(model, e)
-            raise
+            try:
+                response = systemone(
+                    model=model,
+                    state=state,
+                    questions=questions,
+                    timeout=timeout_seconds,
+                    **call_kwargs,
+                )
+                break
+            except (
+                RateLimitError,
+                Timeout,
+                APIConnectionError,
+                ServiceUnavailableError,
+            ) as e:
+                # Transient: retry a bounded number of times (as call_llm
+                # does) instead of failing the whole operation on one 429.
+                if attempt >= _DECISION_MAX_RETRIES:
+                    _raise_with_provider_hint(model, e)
+                    raise
+                if isinstance(e, RateLimitError):
+                    sleep_time = min(4 * (2**attempt), 120)
+                else:
+                    sleep_time = 1
+                console = getattr(self.runner, "console", None)
+                if console is not None:
+                    console.log(
+                        f"[yellow]Decision call to {model} failed with "
+                        f"{type(e).__name__}; retrying in {sleep_time}s "
+                        f"(attempt {attempt + 1}/{_DECISION_MAX_RETRIES})...[/yellow]"
+                    )
+                time.sleep(sleep_time)
+                attempt += 1
+            except Exception as e:
+                _raise_with_provider_hint(model, e)
+                raise
 
         cost = 0.0
         hidden_params = getattr(response, "_hidden_params", None)
@@ -1301,6 +1367,15 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
                 answers[q_name] = dict(ans)
             else:
                 answers[q_name] = dict(vars(ans))
+
+        # Refuse (and never cache) a response that skips a question, so
+        # callers cannot mistake a missing answer for a decision.
+        missing = [q_name for q_name in questions if q_name not in answers]
+        if missing:
+            raise ValueError(
+                f"Decision model {model!r} returned no answer for question(s) "
+                f"{missing!r}; got answers for {sorted(answers)!r}"
+            )
 
         result = (answers, cost)
         if not bypass_cache:

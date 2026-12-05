@@ -2,7 +2,7 @@ import json
 from typing import Any
 
 from asteval import Interpreter
-from jinja2 import Environment, StrictUndefined, Template
+from jinja2 import Environment, StrictUndefined, Template, Undefined
 from jinja2.exceptions import UndefinedError
 from rich import print as rprint
 from rich.prompt import Prompt
@@ -37,6 +37,28 @@ def lookup_field(doc: dict, path: str) -> Any:
     # Use jinja2's expression evaluation to get the actual object (not string)
     compiled = env.compile_expression(path)
     return compiled(**doc)
+
+
+_STRICT_LOOKUP_ENV = Environment(undefined=StrictUndefined)
+
+
+def lookup_field_strict(doc: dict, path: str) -> Any:
+    """Like :func:`lookup_field`, but raise ``KeyError`` when *path* does not
+    resolve.
+
+    ``lookup_field`` returns ``None`` for a missing path, which cannot be told
+    apart from a field that is present and null. Use this where a misspelled
+    or absent path must not be silently treated as a value.
+    """
+    try:
+        value = _STRICT_LOOKUP_ENV.compile_expression(path, undefined_to_none=False)(
+            **doc
+        )
+    except Exception as e:
+        raise KeyError(f"'{path}' could not be resolved ({e})") from e
+    if isinstance(value, Undefined):
+        raise KeyError(f"'{path}' could not be resolved")
+    return value
 
 
 def strict_render(template: Template | str, context: dict[str, Any]) -> str:

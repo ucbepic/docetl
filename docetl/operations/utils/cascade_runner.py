@@ -26,7 +26,7 @@ from docetl.operations.utils.api import (
     is_decision_model,
 )
 from docetl.operations.utils.cache import cache
-from docetl.operations.utils.validation import lookup_field
+from docetl.operations.utils.validation import lookup_field_strict
 from docetl.progress.tracker import active_tracker
 
 if TYPE_CHECKING:
@@ -120,24 +120,41 @@ def _extract_decision_state(
     (zero-config default). When ``state_keys`` is provided, extracts those keys
     from the record (or from each side of a pair tuple) so raw structured state
     is cleanly separated from ``proxy_instructions``.
+
+    A key that cannot be resolved raises ``ValueError`` instead of being sent
+    as a null (or dropped), so a misspelled key cannot make the proxy score
+    an empty state. For a pair, the two sides may have different schemas, so
+    a key only has to resolve on one side and is omitted from the other.
     """
     if not state_keys:
         return "\n".join(m.get("content", "") for m in msgs)
 
-    def _pick(rec: Any) -> Any:
+    def _pick(rec: Any) -> tuple[Any, set[str]]:
         if not isinstance(rec, dict):
-            return rec
+            return rec, set(state_keys)
         out = {}
         for k in state_keys:
             try:
-                out[k] = lookup_field(rec, k)
-            except Exception:
+                out[k] = lookup_field_strict(rec, k)
+            except KeyError:
                 pass
-        return out
+        return out, set(out)
 
     if isinstance(item, tuple) and len(item) == 2:
-        return {"left": _pick(item[0]), "right": _pick(item[1])}
-    return _pick(item)
+        left, left_found = _pick(item[0])
+        right, right_found = _pick(item[1])
+        state: Any = {"left": left, "right": right}
+        found = left_found | right_found
+        where = "either record of the pair"
+    else:
+        state, found = _pick(item)
+        where = "the input row"
+    missing = [k for k in state_keys if k not in found]
+    if missing:
+        raise ValueError(
+            f"cascade.state_keys {missing!r} could not be resolved in {where}"
+        )
+    return state
 
 
 def _build_score_hist(scores: list[float], n_bins: int = 20) -> list[int]:
@@ -238,6 +255,28 @@ class CascadeConfig(BaseModel):
             raise ValueError(
                 f"cascade.proxy_mode must be one of {_PROXY_MODES}; "
                 f"got '{self.proxy_mode}'"
+            )
+        if self.state_keys or self.proxy_instructions:
+            resolved = _resolve_proxy_mode(
+                {"proxy_mode": self.proxy_mode, "proxy_model": self.proxy_model}
+            )
+            if resolved != "decision":
+                # These only feed a decision-model proxy; elsewhere they
+                # would be silently ignored.
+                raise ValueError(
+                    "cascade.state_keys and cascade.proxy_instructions only apply "
+                    f"to a decision-model proxy, but '{self.proxy_model}' resolves "
+                    f"to proxy_mode '{resolved}'. Set proxy_mode: decision or "
+                    "remove them."
+                )
+        if self.state_keys and not self.proxy_instructions:
+            # state_keys replaces the rendered prompt with raw fields, so the
+            # criterion must come from proxy_instructions or the proxy would
+            # score an unrelated generic question.
+            raise ValueError(
+                "cascade.state_keys requires cascade.proxy_instructions: with "
+                "state_keys the proxy sees only the raw fields, not the "
+                "operation prompt, so the question must be given explicitly."
             )
         return self
 

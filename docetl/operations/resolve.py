@@ -19,6 +19,10 @@ from docetl.operations.utils import (
     rich_as_completed,
     strict_render,
 )
+from docetl.operations.utils.api import (
+    DEFAULT_DECISION_NOUL_INSTRUCTIONS,
+    uses_decision_model,
+)
 from docetl.operations.utils.blocking import RuntimeBlockingOptimizer
 from docetl.operations.utils.cascade_runner import CascadeConfig, CascadeMixin
 from docetl.utils import (
@@ -47,6 +51,9 @@ class ResolveOperation(BaseOperation, CascadeMixin):
         resolution_model: str | None = None
         comparison_model: str | None = None
         cascade: Optional[CascadeConfig] = None
+        decision_model: bool | None = None
+        decision_instructions: str | None = None
+        decision_threshold: float | None = Field(None, ge=0.0, le=1.0)
         blocking_keys: list[str] | None = None
         blocking_threshold: float | None = Field(None, ge=0, le=1)
         blocking_target_recall: float | None = Field(None, ge=0, le=1)
@@ -59,6 +66,16 @@ class ResolveOperation(BaseOperation, CascadeMixin):
         timeout: int | None = Field(None, gt=0)
         litellm_completion_kwargs: dict[str, Any] = Field(default_factory=dict)
         enable_observability: bool = False
+
+        @model_validator(mode="after")
+        def validate_decision_model_constraints(self):
+            if uses_decision_model(
+                {"decision_model": self.decision_model}, self.comparison_model
+            ) and self.gleaning is not None:
+                raise ValueError(
+                    "Decision models do not support 'gleaning' on resolve."
+                )
+            return self
 
         @field_validator("comparison_prompt")
         def validate_comparison_prompt(cls, v):
@@ -211,6 +228,23 @@ class ResolveOperation(BaseOperation, CascadeMixin):
                 return True, 0, ""
 
         prompt = strict_render(comparison_prompt, {"input1": item1, "input2": item2})
+        if uses_decision_model(self.config, model):
+            is_match, _prob, cost = (
+                self.runner.api.classify_with_decision_model_with_cost(
+                    model,
+                    prompt,
+                    instructions=self.config.get(
+                        "decision_instructions", DEFAULT_DECISION_NOUL_INSTRUCTIONS
+                    ),
+                    positive_label=True,
+                    negative_label=False,
+                    threshold=float(self.config.get("decision_threshold", 0.5)),
+                    timeout_seconds=timeout_seconds,
+                    bypass_cache=self.config.get("bypass_cache", self.bypass_cache),
+                    extra_kwargs=self.config.get("litellm_completion_kwargs", {}),
+                )
+            )
+            return bool(is_match), cost, prompt
         response = self.runner.api.call_llm(
             model,
             "compare",

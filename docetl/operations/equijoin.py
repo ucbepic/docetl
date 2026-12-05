@@ -12,12 +12,16 @@ from typing import Any, Optional
 
 import numpy as np
 from litellm import model_cost
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from rich.console import Console
 from rich.prompt import Confirm
 
 from docetl.operations.base import BaseOperation
 from docetl.operations.utils import strict_render
+from docetl.operations.utils.api import (
+    DEFAULT_DECISION_NOUL_INSTRUCTIONS,
+    uses_decision_model,
+)
 from docetl.operations.utils.blocking import RuntimeBlockingOptimizer
 from docetl.operations.utils.cascade_runner import CascadeConfig, CascadeMixin
 from docetl.operations.utils.progress import RichLoopBar
@@ -71,6 +75,9 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
         limits: dict[str, int] | None = None
         comparison_model: str | None = None
         cascade: Optional[CascadeConfig] = None
+        decision_model: bool | None = None
+        decision_instructions: str | None = None
+        decision_threshold: float | None = Field(None, ge=0.0, le=1.0)
         optimize: bool | None = None
         embedding_model: str | None = None
         embedding_batch_size: int | None = None
@@ -164,6 +171,23 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
         except Exception as e:
             self.console.log(f"[red]Error rendering prompt: {e}[/red]")
             return False, 0
+        if uses_decision_model(self.config, model):
+            is_match, _prob, cost = (
+                self.runner.api.classify_with_decision_model_with_cost(
+                    model,
+                    prompt,
+                    instructions=self.config.get(
+                        "decision_instructions", DEFAULT_DECISION_NOUL_INSTRUCTIONS
+                    ),
+                    positive_label=True,
+                    negative_label=False,
+                    threshold=float(self.config.get("decision_threshold", 0.5)),
+                    timeout_seconds=timeout_seconds,
+                    bypass_cache=self.config.get("bypass_cache", self.bypass_cache),
+                    extra_kwargs=self.config.get("litellm_completion_kwargs", {}),
+                )
+            )
+            return bool(is_match), cost
         response = self.runner.api.call_llm(
             model,
             "compare",

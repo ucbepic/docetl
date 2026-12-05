@@ -51,6 +51,9 @@ class ResolveOperation(BaseOperation, CascadeMixin):
         resolution_model: str | None = None
         comparison_model: str | None = None
         cascade: Optional[CascadeConfig] = None
+        decision_model: bool | None = None
+        decision_instructions: str | None = None
+        decision_threshold: float | None = Field(None, ge=0.0, le=1.0)
         blocking_keys: list[str] | None = None
         blocking_threshold: float | None = Field(None, ge=0, le=1)
         blocking_target_recall: float | None = Field(None, ge=0, le=1)

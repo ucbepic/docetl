@@ -1,12 +1,11 @@
 """The `FilterOperation` class is a subclass of `BaseOperation` that implements a filtering operation on input data using a language model."""
 
 import asyncio
-import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from litellm.utils import ModelResponse
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from docetl.operations.base import Cardinality
 from docetl.operations.map import MapOperation
@@ -16,6 +15,7 @@ from docetl.operations.utils.api import (
     OutputMode,
     uses_decision_model,
 )
+from docetl.operations.utils.validation import extract_static_path_roots
 
 # Re-exported for backwards compatibility; the canonical definition now lives in
 # cascade_runner so all operators share one config.
@@ -72,6 +72,8 @@ class FilterOperation(MapOperation, CascadeMixin):
         # Force (true) or forbid (false) the decision-model path; when unset
         # the model name is auto-detected. Needed for gateway aliases.
         decision_model: bool | None = None
+        decision_instructions: str | None = None
+        decision_threshold: float | None = Field(None, ge=0.0, le=1.0)
 
         @model_validator(mode="after")
         def validate_cascade_inputs(self):
@@ -163,14 +165,9 @@ class FilterOperation(MapOperation, CascadeMixin):
             if isinstance(cascade, CascadeConfig)
             else cascade.get("state_keys")
         )
-        roots = set()
-        for key in keys or []:
-            # A dynamic index or other Jinja expression can read additional
-            # fields. Only infer dependencies for simple static paths.
-            match = re.fullmatch(r"([A-Za-z_]\w*)(?:\.\w+|\[\d+\])*", key)
-            if match is None:
-                return None
-            roots.add(match.group(1))
+        roots = extract_static_path_roots(keys or [])
+        if roots is None:
+            return None
         return reads | roots
 
     @classmethod

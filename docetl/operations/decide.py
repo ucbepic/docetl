@@ -6,7 +6,6 @@ via LiteLLM's unified decision API (`litellm.systemone`).
 from __future__ import annotations
 
 import asyncio
-import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
@@ -14,7 +13,10 @@ from pydantic import BaseModel, Field, model_validator
 
 from docetl.operations.base import BaseOperation, Cardinality
 from docetl.operations.utils import strict_render
-from docetl.operations.utils.validation import lookup_field_strict
+from docetl.operations.utils.validation import (
+    extract_static_path_roots,
+    lookup_field_strict,
+)
 from docetl.progress.tracker import active_tracker
 from docetl.utils import extract_input_field_reads
 
@@ -165,10 +167,8 @@ class DecideOperation(BaseOperation):
     def fields_read(cls, config: dict[str, Any]) -> "frozenset[str] | None":
         if config.get("state_keys"):
             # state_keys are Jinja paths ("meta.title", "items[0].href");
-            # the row field actually read is the root of each path.
-            return frozenset(
-                re.split(r"[.\[]", key)[0] for key in config["state_keys"]
-            )
+            # only infer dependencies for simple static paths.
+            return extract_static_path_roots(config["state_keys"])
         if config.get("state") is not None:
             return extract_input_field_reads(config["state"], var="input")
         return None

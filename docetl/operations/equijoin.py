@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 import numpy as np
 from litellm import model_cost
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from rich.console import Console
 from rich.prompt import Confirm
 
@@ -75,6 +75,9 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
         limits: dict[str, int] | None = None
         comparison_model: str | None = None
         cascade: Optional[CascadeConfig] = None
+        decision_model: bool | None = None
+        decision_instructions: str | None = None
+        decision_threshold: float | None = Field(None, ge=0.0, le=1.0)
         optimize: bool | None = None
         embedding_model: str | None = None
         embedding_batch_size: int | None = None

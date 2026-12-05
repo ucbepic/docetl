@@ -999,3 +999,50 @@ def test_direct_filter_honors_max_batch_size():
     ) as pool:
         op.execute([{"gt": True}, {"gt": False}])
     pool.assert_called_once_with(max_workers=1)
+
+
+def test_decide_fields_read_returns_none_for_dynamic_state_keys():
+    cfg = {
+        "name": "dyn",
+        "type": "decide",
+        "state_keys": ["items[idx].text"],
+        "questions": {"q": {"type": "noul", "instructions": "Ok?"}},
+    }
+    assert DecideOperation.fields_read(cfg) is None
+
+
+def test_resolve_and_equijoin_schema_validate_decision_options():
+    with pytest.raises(ValueError, match="decision_threshold"):
+        ResolveOperation.schema.model_validate(
+            {
+                "name": "r",
+                "type": "resolve",
+                "comparison_prompt": "{{ input1.a }} {{ input2.a }}",
+                "output": {"schema": {"a": "string"}},
+                "decision_model": True,
+                "decision_threshold": 1.5,
+            }
+        )
+    with pytest.raises(ValueError, match="decision_threshold"):
+        EquijoinOperation.schema.model_validate(
+            {
+                "name": "e",
+                "type": "equijoin",
+                "comparison_prompt": "{{ left.a }} {{ right.a }}",
+                "decision_model": True,
+                "decision_threshold": -0.1,
+            }
+        )
+    valid_resolve = ResolveOperation.schema.model_validate(
+        {
+            "name": "r",
+            "type": "resolve",
+            "comparison_prompt": "{{ input1.a }} {{ input2.a }}",
+            "output": {"schema": {"a": "string"}},
+            "decision_model": True,
+            "decision_instructions": "Same entity?",
+            "decision_threshold": 0.7,
+        }
+    )
+    assert valid_resolve.decision_model is True
+    assert valid_resolve.decision_threshold == 0.7

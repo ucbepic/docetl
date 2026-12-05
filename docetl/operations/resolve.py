@@ -67,6 +67,16 @@ class ResolveOperation(BaseOperation, CascadeMixin):
         litellm_completion_kwargs: dict[str, Any] = Field(default_factory=dict)
         enable_observability: bool = False
 
+        @model_validator(mode="after")
+        def validate_decision_model_constraints(self):
+            if uses_decision_model(
+                {"decision_model": self.decision_model}, self.comparison_model
+            ) and self.gleaning is not None:
+                raise ValueError(
+                    "Decision models do not support 'gleaning' on resolve."
+                )
+            return self
+
         @field_validator("comparison_prompt")
         def validate_comparison_prompt(cls, v):
             if v is not None:

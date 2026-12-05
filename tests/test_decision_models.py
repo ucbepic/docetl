@@ -1046,3 +1046,46 @@ def test_resolve_and_equijoin_schema_validate_decision_options():
     )
     assert valid_resolve.decision_model is True
     assert valid_resolve.decision_threshold == 0.7
+
+    with pytest.raises(ValueError, match="gleaning"):
+        ResolveOperation.schema.model_validate(
+            {
+                "name": "r",
+                "type": "resolve",
+                "comparison_prompt": "{{ input1.a }} {{ input2.a }}",
+                "output": {"schema": {"a": "string"}},
+                "comparison_model": "typesafe/jev-latest",
+                "gleaning": {"num_rounds": 1, "validation_prompt": "Check"},
+            }
+        )
+
+
+def test_decide_rejects_unsupported_box_question_type():
+    with pytest.raises(ValueError):
+        DecideOperation.schema.model_validate(
+            {
+                "name": "b",
+                "type": "decide",
+                "questions": {"loc": {"type": "box", "instructions": "Find logo"}},
+            }
+        )
+
+
+def test_call_decision_model_raises_helpful_error_when_litellm_lacks_systemone():
+    runner = SimpleNamespace(
+        config={},
+        is_cancelled=False,
+        total_token_usage=defaultdict(
+            lambda: {"prompt_tokens": 0, "completion_tokens": 0}
+        ),
+        blocking_acquire=lambda *a, **k: None,
+    )
+    api = APIWrapper(runner)
+    with patch("docetl.operations.utils.api.systemone", None):
+        with pytest.raises(ImportError, match="litellm>=1.112.0"):
+            api.call_decision_model(
+                "typesafe/jev-latest",
+                "hi",
+                {"q": {"type": "noul", "instructions": "Greeting?"}},
+                bypass_cache=True,
+            )

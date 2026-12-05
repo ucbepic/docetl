@@ -1,5 +1,5 @@
 """The `DecideOperation` class evaluates one or more typed System One decision
-questions (`noul`, `choice`, `score`, `box`) in a single parallel pass per row
+questions (`noul`, `choice`, `score`) in a single parallel pass per row
 via LiteLLM's unified decision API (`litellm.systemone`).
 """
 
@@ -24,7 +24,7 @@ from docetl.utils import extract_input_field_reads
 class DecisionQuestionSpec(BaseModel):
     """Configuration for a single typed decision question."""
 
-    type: Literal["noul", "choice", "score", "box"]
+    type: Literal["noul", "choice", "score"]
     instructions: Any
     criteria: Any | None = None
     threshold: float | None = Field(
@@ -92,10 +92,6 @@ def _question_schema_fields(
             if include_scores:
                 out[f"{q_name}_confidence"] = "float"
                 out[f"{q_name}_probabilities"] = "dict"
-        elif q_type == "box":
-            out[q_name] = "dict"
-            if include_scores:
-                out[f"{q_name}_confidence"] = "float"
         else:
             out[q_name] = "string"
     return out
@@ -254,10 +250,6 @@ class DecideOperation(BaseOperation):
                     flat[f"{q_name}_probabilities"] = dict(
                         ans.get("probabilities") or {}
                     )
-            elif spec.type == "box":
-                flat[q_name] = ans["box"]
-                if include_scores:
-                    flat[f"{q_name}_confidence"] = ans.get("confidence")
         return flat
 
     def execute(self, input_data: list[dict]) -> tuple[list[dict], float]:

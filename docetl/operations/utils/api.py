@@ -18,7 +18,6 @@ from litellm import (
     Timeout,
     completion,
     embedding,
-    systemone,
 )
 from litellm.types.utils import ChatCompletionMessageToolCall, Function
 from rich import print as rprint
@@ -69,6 +68,23 @@ class OutputMode(Enum):
 def is_deepseek_r1(model: str) -> bool:
     model = model.lower()
     return "deepseek-r1" in model or "deepseek-reasoner" in model
+
+
+try:
+    from litellm import systemone
+except ImportError:  # pragma: no cover - older litellm (<1.112.0)
+    systemone = None
+
+
+def _get_litellm_systemone():
+    """Return ``litellm.systemone`` or raise an informative ``ImportError``
+    when running against an older LiteLLM release."""
+    if systemone is None:
+        raise ImportError(
+            "Decision model support requires litellm>=1.112.0 (with "
+            "`litellm.systemone`). Upgrade litellm to use decision models."
+        )
+    return systemone
 
 
 def is_snowflake(model: str) -> bool:
@@ -1268,14 +1284,18 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
                 # call_llm).
                 return cached[0], 0.0
 
-        approx_num_tokens = approx_count_tokens(
-            [
-                {
-                    "content": json.dumps(
-                        {"state": state, "questions": questions}, default=str
-                    )
-                }
-            ]
+        systemone_fn = _get_litellm_systemone()
+        approx_num_tokens = max(
+            1,
+            approx_count_tokens(
+                [
+                    {
+                        "content": json.dumps(
+                            {"state": state, "questions": questions}, default=str
+                        )
+                    }
+                ]
+            ),
         )
         attempt = 0
         while True:
@@ -1285,7 +1305,7 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
                 raise asyncio.CancelledError("Operation was cancelled")
 
             try:
-                response = systemone(
+                response = systemone_fn(
                     model=model,
                     state=state,
                     questions=questions,

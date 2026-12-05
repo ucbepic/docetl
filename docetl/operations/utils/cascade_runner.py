@@ -449,6 +449,12 @@ class CascadeMixin:
             "comparison_prompt": self.config.get("comparison_prompt"),
             "model": self.config.get("model"),
             "comparison_model": self.config.get("comparison_model"),
+            "oracle_model": self._oracle_model_name(),
+            "decision_model": self.config.get("decision_model"),
+            "decision_threshold": self.config.get("decision_threshold", 0.5),
+            "decision_instructions": self.config.get(
+                "decision_instructions", DEFAULT_DECISION_NOUL_INSTRUCTIONS
+            ),
             "output": self.config.get("output"),
             "items": items,
         }

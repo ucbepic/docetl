@@ -913,3 +913,89 @@ def test_filter_cascade_misspelled_state_key_fails_before_scoring():
     with pytest.raises(ValueError, match=r"cascade.state_keys \['txet'\]"):
         op.execute(data)
     assert api.decision_calls == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"decision_threshold": 0.99},
+        {"decision_instructions": "Apply the stricter relevance policy."},
+        {"decision_model": False},
+    ],
+)
+def test_cascade_recomputes_after_oracle_change(change):
+    api = FakeDecisionAPI()
+    runner = SimpleNamespace(config={}, api=api, is_cancelled=False)
+    config = {
+        "name": "cached_filter",
+        "type": "filter",
+        "prompt": "gt={{ input.gt }}",
+        "output": {"schema": {"keep": "bool"}},
+        "model": "typesafe/jev-latest",
+        "cascade": {"proxy_model": "typesafe/jev-latest", "target": 0.9},
+    }
+    rows = [{"gt": True}, {"gt": False}]
+    FilterOperation(runner, config, "unused", max_threads=1).execute(rows)
+    before = api.decision_calls
+    FilterOperation(runner, {**config, **change}, "unused", max_threads=1).execute(rows)
+    assert api.decision_calls > before
+
+
+def test_selection_pushdown_preserves_cascade_state_dependency():
+    frame = (
+        docetl.from_list([{"text": "hello"}])
+        .map(
+            "categorize",
+            prompt="Classify {{ input.text }}",
+            output={"schema": {"category": "string"}},
+        )
+        .filter(
+            "keep",
+            prompt="Evaluate {{ input.text }}",
+            output={"schema": {"keep": "bool"}},
+            cascade={
+                "proxy_model": "typesafe/jev-latest",
+                "target": 0.9,
+                "state_keys": ["category"],
+                "proxy_instructions": "Keep relevant categories",
+            },
+        )
+    )
+    assert apply_rules(frame.plan(), [SelectionPushdown()]) == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_decide_rejects_generated_column_collision(reverse):
+    questions = {
+        "topic": {
+            "type": "choice",
+            "instructions": "Topic?",
+            "criteria": ["sales", "support"],
+        },
+        "topic_confidence": {"type": "noul", "instructions": "Confident?"},
+    }
+    if reverse:
+        questions = dict(reversed(questions.items()))
+    with pytest.raises(ValueError, match="topic_confidence"):
+        _decide_op(None, questions=questions, include_scores=True)
+    _decide_op(None, questions=questions, include_scores=False)
+
+
+def test_direct_filter_honors_max_batch_size():
+    from concurrent.futures import ThreadPoolExecutor
+
+    runner = SimpleNamespace(config={}, api=FakeDecisionAPI(), is_cancelled=False)
+    config = {
+        "name": "serial",
+        "type": "filter",
+        "prompt": "gt={{ input.gt }}",
+        "output": {"schema": {"keep": "bool"}},
+        "model": "typesafe/jev-latest",
+        "max_batch_size": 1,
+    }
+    op = FilterOperation(runner, config, "unused", max_threads=4)
+    with patch(
+        "docetl.operations.filter.ThreadPoolExecutor", wraps=ThreadPoolExecutor
+    ) as pool:
+        op.execute([{"gt": True}, {"gt": False}])
+    pool.assert_called_once_with(max_workers=1)

@@ -1,6 +1,7 @@
 """The `FilterOperation` class is a subclass of `BaseOperation` that implements a filtering operation on input data using a language model."""
 
 import asyncio
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -152,6 +153,27 @@ class FilterOperation(MapOperation, CascadeMixin):
     # ── plan traits ────────────────────────────────────────────────
 
     @classmethod
+    def fields_read(cls, config: dict[str, Any]) -> frozenset[str] | None:
+        reads = super().fields_read(config)
+        if reads is None:
+            return None
+        cascade = config.get("cascade") or {}
+        keys = (
+            cascade.state_keys
+            if isinstance(cascade, CascadeConfig)
+            else cascade.get("state_keys")
+        )
+        roots = set()
+        for key in keys or []:
+            # A dynamic index or other Jinja expression can read additional
+            # fields. Only infer dependencies for simple static paths.
+            match = re.fullmatch(r"([A-Za-z_]\w*)(?:\.\w+|\[\d+\])*", key)
+            if match is None:
+                return None
+            roots.add(match.group(1))
+        return reads | roots
+
+    @classmethod
     def cardinality(cls, config: dict[str, Any]) -> Cardinality:
         # Always a subset of the input rows: skip_on_error, limit, and
         # validate failures only drop more of them.
@@ -265,7 +287,7 @@ class FilterOperation(MapOperation, CascadeMixin):
         # Without a limit, submit everything at once. With one, submit
         # limit-sized windows (as MapOperation does) so we stop issuing calls
         # once enough rows pass; every call that was issued is still costed.
-        workers = self.max_threads or 1
+        workers = self.max_batch_size or self.max_threads or 1
         window = len(input_data) if limit is None else max(1, limit)
 
         results: list[dict] = []

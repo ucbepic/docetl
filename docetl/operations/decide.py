@@ -119,6 +119,15 @@ class DecideOperation(BaseOperation):
         def _validate_decide(self):
             if not self.questions:
                 raise ValueError("'questions' must contain at least one question")
+            if self.include_scores:
+                for name, question in self.questions.items():
+                    columns = _question_schema_fields({name: question}, True)
+                    collisions = (columns.keys() - {name}) & self.questions.keys()
+                    if collisions:
+                        raise ValueError(
+                            f"Score columns generated for '{name}' collide with "
+                            f"question names: {sorted(collisions)}"
+                        )
             if self.gleaning is not None:
                 raise ValueError(
                     "'decide' does not support 'gleaning' (decision models are non-generative)"

@@ -7,14 +7,15 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
-    env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
     steps:
       - name: Checkout code
@@ -37,5 +38,39 @@ jobs:
         run: |
           uv sync --all-groups --all-extras
 
-      - name: Run pytest
-        run: uv run make tests-basic
+      - name: Run credential-independent tests
+        run: |
+          uv run pytest -s \
+            tests/basic/test_code_operations.py \
+            tests/test_plan_traits.py \
+            tests/test_plan_schema.py \
+            tests/test_plan_roundtrip.py \
+            tests/test_cascade_core.py \
+            tests/test_cascade_cache.py \
+            tests/test_cascade_embedding.py \
+            tests/test_cascade_filter.py \
+            tests/test_cascade_logprob.py \
+            tests/test_cascade_pairs.py
+          # The decision-model suite is introduced separately in PR #538.
+          if [ -f tests/test_decision_models.py ]; then
+            uv run pytest -s tests/test_decision_models.py
+          fi
+
+      - name: Run live integration tests
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+              echo "::warning::OPENAI_API_KEY unavailable; live integration tests skipped."
+              exit 0
+            fi
+            echo "::error::OPENAI_API_KEY is required for live integration tests on trusted runs."
+            exit 1
+          fi
+          uv run make tests-basic
+
+      - name: Explain skipped fork integration tests
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: echo "::notice::Live integration tests are not run on fork PRs because repository secrets are unavailable."

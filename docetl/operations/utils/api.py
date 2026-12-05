@@ -17,6 +17,7 @@ from litellm import (
     ServiceUnavailableError,
     completion,
     embedding,
+    systemone,
 )
 from litellm.types.utils import ChatCompletionMessageToolCall, Function
 from rich import print as rprint
@@ -72,6 +73,46 @@ def is_deepseek_r1(model: str) -> bool:
 def is_snowflake(model: str) -> bool:
     model = model.lower()
     return "snowflake" in model
+
+
+_DECISION_MODEL_PREFIXES = (
+    "typesafe/",
+    "laya/",
+    "bespoke/",
+    "strands_decider/",
+    "nace/",
+)
+
+
+def is_decision_model(model: str | None) -> bool:
+    """Whether *model* names a decision/System One model (e.g. TypeSafe Jev,
+    Cloudflare Clef, Laya, Bespoke Nimble, Gemini Decision 1).
+
+    Checks LiteLLM's model registry (``mode in ("evaluation", "decisions",
+    "decision")``) and falls back to known decision-only provider prefixes.
+    Custom gateway aliases whose mode is unknown to LiteLLM can opt in
+    explicitly via ``proxy_mode="decision"`` on ``CascadeConfig`` or by using
+    the dedicated ``decide`` operation.
+    """
+    if not model:
+        return False
+    lower = model.lower()
+    if lower.startswith(_DECISION_MODEL_PREFIXES):
+        return True
+    try:
+        import litellm
+
+        info = litellm.get_model_info(model)
+        if info.get("mode") in ("evaluation", "decisions", "decision"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+DEFAULT_DECISION_NOUL_INSTRUCTIONS = (
+    "Answer yes if the statement or question in the state is true."
+)
 
 
 class APIWrapper(object):
@@ -149,18 +190,26 @@ class APIWrapper(object):
         """Extract token usage from a LiteLLM response and accumulate on the runner."""
         if response and hasattr(response, "usage") and response.usage:
             usage = response.usage
-            prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
-            completion_tokens = getattr(usage, "completion_tokens", 0) or 0
+            prompt_tokens = (
+                getattr(usage, "prompt_tokens", None)
+                or getattr(usage, "input_tokens", 0)
+                or 0
+            )
+            completion_tokens = (
+                getattr(usage, "completion_tokens", None)
+                or getattr(usage, "output_tokens", 0)
+                or 0
+            )
             self.runner.total_token_usage[model]["prompt_tokens"] += prompt_tokens
             self.runner.total_token_usage[model][
                 "completion_tokens"
             ] += completion_tokens
 
             # Track cached/cache-creation tokens if available
-            cached = 0
+            cached = getattr(usage, "cached_tokens", 0) or 0
             details = getattr(usage, "prompt_tokens_details", None)
             if details:
-                cached = getattr(details, "cached_tokens", 0) or 0
+                cached = max(cached, getattr(details, "cached_tokens", 0) or 0)
             # Anthropic reports cache reads separately
             cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
             cached = max(cached, cache_read)
@@ -169,7 +218,11 @@ class APIWrapper(object):
                     self.runner.total_token_usage[model].get("cached_tokens", 0)
                     + cached
                 )
-            cache_creation = getattr(usage, "cache_creation_input_tokens", 0) or 0
+            cache_creation = (
+                getattr(usage, "cache_creation_input_tokens", None)
+                or getattr(usage, "cache_write_tokens", 0)
+                or 0
+            )
             if cache_creation:
                 self.runner.total_token_usage[model]["cache_creation_tokens"] = (
                     self.runner.total_token_usage[model].get("cache_creation_tokens", 0)
@@ -1142,6 +1195,133 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
         self._track_token_usage(model, response)
         label, prob = self._parse_logprob_response(response, token_to_label)
         return label, prob, cost
+
+    def call_decision_model(
+        self,
+        model: str,
+        state: Any,
+        questions: dict[str, dict[str, Any]],
+        *,
+        timeout_seconds: int = 120,
+        bypass_cache: bool = False,
+        extra_kwargs: dict[str, Any] | None = None,
+    ) -> "tuple[dict[str, dict[str, Any]], float]":
+        """Call a decision / System One model via ``litellm.systemone``.
+
+        Handles DocETL disk caching, rate limiting, cancellation, token usage
+        tracking, and cost accounting. Returns ``(answers_by_key, cost)`` where
+        each entry in ``answers_by_key`` is a plain dict normalized from the
+        LiteLLM ``DecisionsResponse`` answer object.
+        """
+        call_kwargs = dict(extra_kwargs or {})
+        if self.default_lm_api_base and "api_base" not in call_kwargs:
+            call_kwargs["api_base"] = self.default_lm_api_base
+
+        cache_material = {
+            "v": 1,
+            "model": model,
+            "state": state,
+            "questions": questions,
+            "extra_kwargs": {
+                k: v for k, v in call_kwargs.items() if k not in ("api_key",)
+            },
+        }
+        key = (
+            "decision:"
+            + hashlib.sha256(
+                json.dumps(cache_material, sort_keys=True, default=str).encode()
+            ).hexdigest()
+        )
+
+        if not bypass_cache:
+            with cache as c:
+                cached = c.get(key)
+            if cached is not None:
+                return cached
+
+        self.runner.blocking_acquire("llm_call", weight=1)
+        if self.runner.is_cancelled:
+            raise asyncio.CancelledError("Operation was cancelled")
+
+        try:
+            response = systemone(
+                model=model,
+                state=state,
+                questions=questions,
+                timeout=timeout_seconds,
+                **call_kwargs,
+            )
+        except Exception as e:
+            _raise_with_provider_hint(model, e)
+            raise
+
+        cost = 0.0
+        try:
+            from litellm import completion_cost as litellm_completion_cost
+
+            cost = float(
+                litellm_completion_cost(completion_response=response, model=model)
+            )
+        except Exception:
+            try:
+                cost = float(completion_cost(response))
+            except Exception:
+                cost = 0.0
+
+        self._track_token_usage(model, response)
+
+        raw_answers = (
+            response.get("answers", {})
+            if isinstance(response, dict)
+            else getattr(response, "answers", {}) or {}
+        )
+        answers: dict[str, dict[str, Any]] = {}
+        for q_name, ans in raw_answers.items():
+            if hasattr(ans, "model_dump"):
+                answers[q_name] = ans.model_dump()
+            elif isinstance(ans, dict):
+                answers[q_name] = dict(ans)
+            else:
+                answers[q_name] = dict(vars(ans))
+
+        result = (answers, cost)
+        if not bypass_cache:
+            with cache as c:
+                c.set(key, result)
+        return result
+
+    def classify_with_decision_model_with_cost(
+        self,
+        model: str,
+        state: Any,
+        *,
+        instructions: str = DEFAULT_DECISION_NOUL_INSTRUCTIONS,
+        positive_label: Any = True,
+        negative_label: Any = False,
+        threshold: float = 0.5,
+        timeout_seconds: int = 120,
+        bypass_cache: bool = False,
+        extra_kwargs: dict[str, Any] | None = None,
+    ) -> "tuple[Any, float, float]":
+        """Binary decision helper returning ``(label, p_pos, cost)`` via a
+        single ``noul`` question on a decision model."""
+        answers, cost = self.call_decision_model(
+            model,
+            state,
+            {"decision": {"type": "noul", "instructions": instructions}},
+            timeout_seconds=timeout_seconds,
+            bypass_cache=bypass_cache,
+            extra_kwargs=extra_kwargs,
+        )
+        ans = answers.get("decision", {})
+        if "noul" not in ans:
+            raise ValueError(
+                f"Decision model {model!r} did not return a 'noul' probability; "
+                f"got {ans!r}"
+            )
+        p_pos = float(ans["noul"])
+        label = positive_label if p_pos >= threshold else negative_label
+        return label, p_pos, cost
 
     @staticmethod
     def _parse_logprob_response(

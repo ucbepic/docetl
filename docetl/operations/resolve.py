@@ -19,6 +19,10 @@ from docetl.operations.utils import (
     rich_as_completed,
     strict_render,
 )
+from docetl.operations.utils.api import (
+    DEFAULT_DECISION_NOUL_INSTRUCTIONS,
+    is_decision_model,
+)
 from docetl.operations.utils.blocking import RuntimeBlockingOptimizer
 from docetl.operations.utils.cascade_runner import CascadeConfig, CascadeMixin
 from docetl.utils import (
@@ -211,6 +215,23 @@ class ResolveOperation(BaseOperation, CascadeMixin):
                 return True, 0, ""
 
         prompt = strict_render(comparison_prompt, {"input1": item1, "input2": item2})
+        if is_decision_model(model):
+            is_match, _prob, cost = (
+                self.runner.api.classify_with_decision_model_with_cost(
+                    model,
+                    prompt,
+                    instructions=self.config.get(
+                        "decision_instructions", DEFAULT_DECISION_NOUL_INSTRUCTIONS
+                    ),
+                    positive_label=True,
+                    negative_label=False,
+                    threshold=float(self.config.get("decision_threshold", 0.5)),
+                    timeout_seconds=timeout_seconds,
+                    bypass_cache=self.config.get("bypass_cache", self.bypass_cache),
+                    extra_kwargs=self.config.get("litellm_completion_kwargs", {}),
+                )
+            )
+            return bool(is_match), cost, prompt
         response = self.runner.api.call_llm(
             model,
             "compare",

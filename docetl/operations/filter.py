@@ -1,6 +1,7 @@
 """The `FilterOperation` class is a subclass of `BaseOperation` that implements a filtering operation on input data using a language model."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from litellm.utils import ModelResponse
@@ -9,7 +10,11 @@ from pydantic import model_validator
 from docetl.operations.base import Cardinality
 from docetl.operations.map import MapOperation
 from docetl.operations.utils import strict_render
-from docetl.operations.utils.api import OutputMode
+from docetl.operations.utils.api import (
+    DEFAULT_DECISION_NOUL_INSTRUCTIONS,
+    OutputMode,
+    is_decision_model,
+)
 
 # Re-exported for backwards compatibility; the canonical definition now lives in
 # cascade_runner so all operators share one config.
@@ -47,6 +52,25 @@ class FilterOperation(MapOperation, CascadeMixin):
                         + " (the proxy/oracle would not receive the PDF or "
                         "retrieved context). Remove the cascade block or these "
                         "inputs."
+                    )
+            return self
+
+        @model_validator(mode="after")
+        def validate_decision_model_constraints(self):
+            if self.model and is_decision_model(self.model):
+                if self.gleaning is not None:
+                    raise ValueError(
+                        "Decision models do not support 'gleaning' (they return "
+                        "calibrated probabilities, not generative text)."
+                    )
+                if self.agent is not None:
+                    raise ValueError(
+                        "Decision models cannot be combined with 'agent'."
+                    )
+                if "_short_explanation" in (self.output or {}).get("schema", {}):
+                    raise ValueError(
+                        "Decision models do not support '_short_explanation' in "
+                        "output.schema."
                     )
             return self
 
@@ -154,9 +178,62 @@ class FilterOperation(MapOperation, CascadeMixin):
             # build/optimize phase, so fall back to the normal map path there.
             if self.config.get("cascade") and not is_build:
                 return self._execute_cascade(input_data)
+            model = self.config.get("model", self.default_model)
+            if is_decision_model(model):
+                return self._execute_decision(input_data, model)
             return super().execute(input_data)
         finally:
             self._filter_is_build = previous_state
+
+    def _execute_decision(
+        self, input_data: list[dict], model: str
+    ) -> tuple[list[dict], float]:
+        """Run the filter directly via a decision model's ``noul`` primitive."""
+        if not input_data:
+            return [], 0.0
+
+        prompt_template = self.config["prompt"]
+        instructions = self.config.get(
+            "decision_instructions", DEFAULT_DECISION_NOUL_INSTRUCTIONS
+        )
+        threshold = float(self.config.get("decision_threshold", 0.5))
+        timeout_seconds = self.config.get("timeout", 120)
+        bypass_cache = self.config.get("bypass_cache", self.bypass_cache)
+        extra_kwargs = self.config.get("litellm_completion_kwargs", {})
+        limit = self.config.get("limit")
+
+        def _eval_item(item: dict) -> tuple[dict | None, float]:
+            if self.runner.is_cancelled:
+                raise asyncio.CancelledError("Operation was cancelled")
+            rendered = strict_render(prompt_template, {"input": item})
+            keep, _prob, cost = (
+                self.runner.api.classify_with_decision_model_with_cost(
+                    model,
+                    rendered,
+                    instructions=instructions,
+                    positive_label=True,
+                    negative_label=False,
+                    threshold=threshold,
+                    timeout_seconds=timeout_seconds,
+                    bypass_cache=bypass_cache,
+                    extra_kwargs=extra_kwargs,
+                )
+            )
+            result = dict(item)
+            result[self._filter_key] = bool(keep)
+            handled, _ = self._handle_result(result)
+            return handled, cost
+
+        results: list[dict] = []
+        total_cost = 0.0
+        with ThreadPoolExecutor(max_workers=self.max_threads) as executor:
+            for handled, cost in executor.map(_eval_item, input_data):
+                total_cost += cost
+                if handled is not None:
+                    results.append(handled)
+                    if limit is not None and len(results) >= limit:
+                        break
+        return results, total_cost
 
     def _execute_cascade(self, input_data: list[dict]) -> tuple[list[dict], float]:
         """Run the filter as a guarantee-bearing proxy/oracle cascade.

@@ -21,13 +21,19 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
+from docetl.operations.utils.api import (
+    DEFAULT_DECISION_NOUL_INSTRUCTIONS,
+    is_decision_model,
+)
 from docetl.operations.utils.cache import cache
+from docetl.operations.utils.validation import lookup_field
 from docetl.progress.tracker import active_tracker
 
 if TYPE_CHECKING:
     from docetl.operations.utils.progress import RichLoopBar
 
 _GUARANTEES = ("accuracy", "precision", "recall", "precision+recall")
+_PROXY_MODES = ("auto", "logprob", "embedding", "decision")
 
 # Default guarantee when the cascade block omits ``guarantee`` (per operator).
 CASCADE_DEFAULT_GUARANTEE: dict[str, str] = {
@@ -88,6 +94,50 @@ def _is_embedding_model(model: str) -> bool:
         return litellm.get_model_info(model).get("mode") == "embedding"
     except Exception:
         return False
+
+
+def _resolve_proxy_mode(cfg: dict[str, Any]) -> str:
+    """Resolve which proxy backend to use: ``embedding``, ``decision``, or ``logprob``."""
+    mode = cfg.get("proxy_mode")
+    if mode and mode != "auto":
+        return mode
+    proxy_model = cfg["proxy_model"]
+    if _is_embedding_model(proxy_model):
+        return "embedding"
+    if is_decision_model(proxy_model):
+        return "decision"
+    return "logprob"
+
+
+def _extract_decision_state(
+    item: Any,
+    msgs: list[dict[str, str]],
+    state_keys: list[str] | None,
+) -> Any:
+    """Build the ``state`` payload for a decision-model proxy call.
+
+    When ``state_keys`` is omitted, passes the rendered prompt text as ``state``
+    (zero-config default). When ``state_keys`` is provided, extracts those keys
+    from the record (or from each side of a pair tuple) so raw structured state
+    is cleanly separated from ``proxy_instructions``.
+    """
+    if not state_keys:
+        return "\n".join(m.get("content", "") for m in msgs)
+
+    def _pick(rec: Any) -> Any:
+        if not isinstance(rec, dict):
+            return rec
+        out = {}
+        for k in state_keys:
+            try:
+                out[k] = lookup_field(rec, k)
+            except Exception:
+                pass
+        return out
+
+    if isinstance(item, tuple) and len(item) == 2:
+        return {"left": _pick(item[0]), "right": _pick(item[1])}
+    return _pick(item)
 
 
 def _build_score_hist(scores: list[float], n_bins: int = 20) -> list[int]:
@@ -173,6 +223,9 @@ class CascadeConfig(BaseModel):
     target: float = Field(..., gt=0, lt=1)
     delta: float = Field(0.05, gt=0, lt=1)
     label_budget: int = Field(400, gt=0)
+    proxy_mode: Optional[str] = None
+    proxy_instructions: Optional[str] = None
+    state_keys: Optional[list[str]] = None
 
     @model_validator(mode="after")
     def _check_guarantee(self):
@@ -180,6 +233,11 @@ class CascadeConfig(BaseModel):
             raise ValueError(
                 f"cascade.guarantee must be one of {_GUARANTEES}; "
                 f"got '{self.guarantee}'"
+            )
+        if self.proxy_mode is not None and self.proxy_mode not in _PROXY_MODES:
+            raise ValueError(
+                f"cascade.proxy_mode must be one of {_PROXY_MODES}; "
+                f"got '{self.proxy_mode}'"
             )
         return self
 
@@ -595,7 +653,8 @@ class CascadeMixin:
                 f"guarantee may degrade — consider increasing label_budget."
             )
 
-        if _is_embedding_model(spec.proxy_model):
+        proxy_mode = _resolve_proxy_mode(cfg)
+        if proxy_mode == "embedding":
             return self._run_embedding_binary_cascade(
                 items=items,
                 render_messages=render_messages,
@@ -604,6 +663,12 @@ class CascadeMixin:
                 key=key,
                 op_label=op_label,
             )
+
+        use_decision_proxy = proxy_mode == "decision"
+        proxy_instructions = (
+            cfg.get("proxy_instructions") or DEFAULT_DECISION_NOUL_INSTRUCTIONS
+        )
+        proxy_state_keys = cfg.get("state_keys")
 
         import threading
 
@@ -627,15 +692,33 @@ class CascadeMixin:
 
             def proxy_predict(item):
                 msgs = render_messages(item)
-                cache_key = msgs[0]["content"] if msgs else ""
+                if use_decision_proxy:
+                    state = _extract_decision_state(item, msgs, proxy_state_keys)
+                    cache_key = json.dumps(state, sort_keys=True, default=str)
+                else:
+                    cache_key = msgs[0]["content"] if msgs else ""
                 with _lock:
                     cached = _proxy_cache.get(cache_key)
                 if cached is not None:
                     return cached
-                lbl, prob, c = self.runner.api._classify_with_logprob_with_cost(
-                    spec.proxy_model, msgs, proxy_labels
-                )
-                p_pos = prob if lbl == positive_label else (1.0 - prob)
+                if use_decision_proxy:
+                    lbl, p_pos, c = (
+                        self.runner.api.classify_with_decision_model_with_cost(
+                            spec.proxy_model,
+                            state,
+                            instructions=proxy_instructions,
+                            positive_label=positive_label,
+                            negative_label=negative_label,
+                            timeout_seconds=self.config.get("timeout", 120),
+                            bypass_cache=bypass,
+                        )
+                    )
+                    prob = p_pos if lbl == positive_label else (1.0 - p_pos)
+                else:
+                    lbl, prob, c = self.runner.api._classify_with_logprob_with_cost(
+                        spec.proxy_model, msgs, proxy_labels
+                    )
+                    p_pos = prob if lbl == positive_label else (1.0 - prob)
                 with _lock:
                     cost["proxy"] += c
                     proxy_labels_live.append(lbl)

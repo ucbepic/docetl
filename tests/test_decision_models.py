@@ -121,6 +121,35 @@ def test_api_wrapper_call_decision_model_tracks_usage_and_cost():
     assert runner.total_token_usage["typesafe/jev-1.14.0"]["cached_tokens"] == 200
 
 
+def test_api_wrapper_call_decision_model_proxy_cost_from_hidden_params():
+    runner = SimpleNamespace(
+        config={},
+        is_cancelled=False,
+        total_token_usage=defaultdict(
+            lambda: {"prompt_tokens": 0, "completion_tokens": 0}
+        ),
+        blocking_acquire=lambda *a, **k: None,
+    )
+    api = APIWrapper(runner)
+
+    fake_resp = DecisionsResponse(
+        model="jev-1.14.0",
+        answers={"q": NoulAnswer(type="noul", noul=0.9)},
+        usage=DecisionsUsage(input_tokens=272, output_tokens=0),
+    )
+    fake_resp._hidden_params = {"response_cost": 1.1424e-05}
+
+    with patch("docetl.operations.utils.api.systemone", return_value=fake_resp):
+        _answers, cost = api.call_decision_model(
+            "litellm_proxy/decision/jev",
+            "hello",
+            {"q": {"type": "noul", "instructions": "Greeting?"}},
+            bypass_cache=True,
+        )
+
+    assert cost == pytest.approx(1.1424e-05)
+
+
 # ---------------------------------------------------------------------------
 # Phase 1: BARGAIN cascade with decision-model proxy
 # ---------------------------------------------------------------------------

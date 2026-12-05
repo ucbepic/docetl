@@ -1256,17 +1256,35 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
             raise
 
         cost = 0.0
-        try:
+        hidden_params = getattr(response, "_hidden_params", None)
+        if isinstance(hidden_params, dict) and hidden_params.get("response_cost"):
+            cost = float(hidden_params["response_cost"])
+        else:
+            resp_model = (
+                response.get("model")
+                if isinstance(response, dict)
+                else getattr(response, "model", None)
+            )
             from litellm import completion_cost as litellm_completion_cost
 
-            cost = float(
-                litellm_completion_cost(completion_response=response, model=model)
-            )
-        except Exception:
-            try:
-                cost = float(completion_cost(response))
-            except Exception:
-                cost = 0.0
+            for candidate_model in (model, resp_model):
+                if not candidate_model:
+                    continue
+                try:
+                    cost = float(
+                        litellm_completion_cost(
+                            completion_response=response, model=candidate_model
+                        )
+                    )
+                    if cost > 0:
+                        break
+                except Exception:
+                    continue
+            if cost == 0.0:
+                try:
+                    cost = float(completion_cost(response))
+                except Exception:
+                    cost = 0.0
 
         self._track_token_usage(model, response)
 

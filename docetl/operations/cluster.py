@@ -3,6 +3,7 @@ from typing import Any
 
 import numpy as np
 from jinja2 import Template
+from pydantic import field_validator
 
 from docetl.utils import ensure_non_jinja_prompt_confirmed, has_jinja_syntax
 
@@ -12,6 +13,28 @@ from .utils import RichLoopBar, strict_render
 
 
 class ClusterOperation(BaseOperation):
+    class schema(BaseOperation.schema):
+        type: str = "cluster"
+        embedding_keys: list[str]
+        summary_schema: dict[str, Any]
+        summary_prompt: str
+        output_key: str = "clusters"
+        max_batch_size: int | None = None
+        embedding_model: str | None = None
+        model: str | None = None
+        validate: list[str] | None = None
+
+        @field_validator("summary_prompt")
+        @classmethod
+        def validate_summary_prompt(cls, v: str) -> str:
+            if has_jinja_syntax(v):
+                try:
+                    Template(v)
+                except Exception as e:
+                    raise ValueError(
+                        f"Invalid Jinja2 template in 'summary_prompt': {e}"
+                    ) from e
+            return v
     @classmethod
     def transform_schema(cls, schema, config):
         result = super().transform_schema(schema, config)
@@ -56,65 +79,6 @@ class ClusterOperation(BaseOperation):
             status=self.status,
             extra_flags={"_is_reduce_operation": True},
         )
-
-    def syntax_check(self) -> None:
-        """
-        Checks the configuration of the ClusterOperation for required keys and valid structure.
-
-        Raises:
-            ValueError: If required keys are missing or invalid in the configuration.
-            TypeError: If configuration values have incorrect types.
-        """
-        required_keys = ["embedding_keys", "summary_schema", "summary_prompt"]
-        for key in required_keys:
-            if key not in self.config:
-                raise ValueError(
-                    f"Missing required key '{key}' in ClusterOperation configuration"
-                )
-
-        if not isinstance(self.config["embedding_keys"], list):
-            raise TypeError("'embedding_keys' must be a list of strings")
-
-        if "output_key" in self.config:
-            if not isinstance(self.config["output_key"], str):
-                raise TypeError("'output_key' must be a string")
-
-        if not isinstance(self.config["summary_schema"], dict):
-            raise TypeError("'summary_schema' must be a dictionary")
-
-        if not isinstance(self.config["summary_prompt"], str):
-            raise TypeError("'prompt' must be a string")
-
-        # Check if the prompt has Jinja syntax
-        if not has_jinja_syntax(self.config["summary_prompt"]):
-            # This will be handled during initialization with user confirmation
-            pass
-        else:
-            # Check if the prompt is a valid Jinja2 template
-            try:
-                Template(self.config["summary_prompt"])
-            except Exception as e:
-                raise ValueError(f"Invalid Jinja2 template in 'prompt': {str(e)}")
-
-        # Check optional parameters
-        if "max_batch_size" in self.config:
-            if not isinstance(self.config["max_batch_size"], int):
-                raise TypeError("'max_batch_size' must be an integer")
-
-        if "embedding_model" in self.config:
-            if not isinstance(self.config["embedding_model"], str):
-                raise TypeError("'embedding_model' must be a string")
-
-        if "model" in self.config:
-            if not isinstance(self.config["model"], str):
-                raise TypeError("'model' must be a string")
-
-        if "validate" in self.config:
-            if not isinstance(self.config["validate"], list):
-                raise TypeError("'validate' must be a list of strings")
-            for rule in self.config["validate"]:
-                if not isinstance(rule, str):
-                    raise TypeError("Each validation rule must be a string")
 
     def execute(
         self, input_data: list[dict], is_build: bool = False

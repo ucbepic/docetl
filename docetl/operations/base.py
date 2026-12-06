@@ -62,10 +62,26 @@ class GleaningConfig(BaseModel):
 
 
 class BaseOperationMeta(ABCMeta):
-    def __new__(cls, *arg, **kw):
-        self = ABCMeta.__new__(cls, *arg, **kw)
-        self.schema.__name__ = self.__name__
-        return self
+    def __new__(cls, name, bases, namespace, **kw):
+        new_cls = super().__new__(cls, name, bases, namespace, **kw)
+        base_op = globals().get("BaseOperation")
+        if (
+            base_op is not None
+            and issubclass(new_cls, base_op)
+            and not new_cls.__abstractmethods__
+        ):
+            schema_cls = namespace.get("schema")
+            if (
+                schema_cls is None
+                or not isinstance(schema_cls, type)
+                or not issubclass(schema_cls, base_op.schema)
+            ):
+                raise TypeError(
+                    f"{name} must define its own `class schema(BaseOperation.schema)` "
+                    "subclass so it does not alias or mutate BaseOperation.schema."
+                )
+        new_cls.schema.__name__ = new_cls.__name__
+        return new_cls
 
 
 class BaseOperation(ABC, metaclass=BaseOperationMeta):
@@ -106,7 +122,6 @@ class BaseOperation(ABC, metaclass=BaseOperationMeta):
         self.bypass_cache = self.runner.config.get("bypass_cache", False)
         self.syntax_check()
 
-    # This must be overridden in a subclass
     class schema(BaseModel, extra="allow"):
         name: str
         type: str

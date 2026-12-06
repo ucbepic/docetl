@@ -7,12 +7,14 @@ from typing import TYPE_CHECKING, Any, Callable
 import yaml
 from rich import print
 
+from docetl.operations import get_operation
 from docetl.runner import DSLRunner
 from docetl.utils import op_ref_name
 
 if TYPE_CHECKING:
     from docetl.moar.optimizer import MOARResult
 from docetl.schemas import (
+    AddUuidOp,
     ClusterOp,
     CodeFilterOp,
     CodeMapOp,
@@ -22,17 +24,24 @@ from docetl.schemas import (
     ExtractOp,
     FilterOp,
     GatherOp,
+    LinkResolveOp,
     MapOp,
     OpType,
     ParallelMapOp,
     ParsingTool,
     PipelineOutput,
     PipelineStep,
+    RankOp,
     ReduceOp,
     ResolveOp,
     SampleOp,
+    ScanOp,
     SplitOp,
+    TopKOp,
+    UnnestColumnsOp,
     UnnestOp,
+    WebFetchOp,
+    WebSearchOp,
 )
 
 
@@ -44,24 +53,6 @@ class Pipeline:
         code. Kept for backward compatibility and internal use
         (``DSLRunner`` builds one from every config).
     """
-
-    _OP_TYPE_REGISTRY: dict[str, type] = {
-        "map": MapOp,
-        "resolve": ResolveOp,
-        "reduce": ReduceOp,
-        "parallel_map": ParallelMapOp,
-        "filter": FilterOp,
-        "equijoin": EquijoinOp,
-        "split": SplitOp,
-        "gather": GatherOp,
-        "unnest": UnnestOp,
-        "cluster": ClusterOp,
-        "sample": SampleOp,
-        "code_map": CodeMapOp,
-        "code_reduce": CodeReduceOp,
-        "code_filter": CodeFilterOp,
-        "extract": ExtractOp,
-    }
 
     def __init__(
         self,
@@ -120,7 +111,10 @@ class Pipeline:
         operations: list[OpType] = []
         for op_cfg in config.get("operations", []):
             op_type = op_cfg.get("type")
-            schema_cls = cls._OP_TYPE_REGISTRY.get(op_type)
+            try:
+                schema_cls = get_operation(op_type).schema if op_type else None
+            except KeyError:
+                schema_cls = None
             filtered = {k: v for k, v in op_cfg.items() if v is not None}
             if schema_cls is not None:
                 try:
@@ -332,23 +326,32 @@ class Pipeline:
         self.other_config = other.other_config
 
 
-# Export the main classes and functions for easy import
 __all__ = [
     "Pipeline",
     "Dataset",
-    "MapOp",
-    "ResolveOp",
-    "ReduceOp",
-    "ParallelMapOp",
-    "FilterOp",
-    "EquijoinOp",
-    "SplitOp",
-    "GatherOp",
-    "UnnestOp",
+    "AddUuidOp",
+    "ClusterOp",
+    "CodeFilterOp",
     "CodeMapOp",
     "CodeReduceOp",
-    "CodeFilterOp",
+    "EquijoinOp",
     "ExtractOp",
+    "FilterOp",
+    "GatherOp",
+    "LinkResolveOp",
+    "MapOp",
+    "ParallelMapOp",
+    "RankOp",
+    "ReduceOp",
+    "ResolveOp",
+    "SampleOp",
+    "ScanOp",
+    "SplitOp",
+    "TopKOp",
+    "UnnestColumnsOp",
+    "UnnestOp",
+    "WebFetchOp",
+    "WebSearchOp",
     "PipelineStep",
     "PipelineOutput",
     "ParsingTool",

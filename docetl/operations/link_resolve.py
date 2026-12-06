@@ -13,6 +13,18 @@ from .clustering_utils import get_embeddings_for_clustering
 
 
 class LinkResolveOperation(BaseOperation):
+    class schema(BaseOperation.schema):
+        type: str = "link_resolve"
+        comparison_prompt: str
+        id_key: str = "title"
+        link_key: str = "related_to"
+        blocking_threshold: float | None = None
+        blocking_conditions: list[str] | None = None
+        embedding_model: str | None = None
+        comparison_model: str | None = None
+        compare_batch_size: int | None = None
+        validate: list[str] | None = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         ensure_non_jinja_prompt_confirmed(

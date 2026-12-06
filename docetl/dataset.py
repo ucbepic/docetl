@@ -144,7 +144,7 @@ class DataLoader:
         path_or_data: str | list[dict],
         source: str = "local",
         parsing: list[dict[str, str]] = None,
-        user_defined_parsing_tool_map: dict[str, ParsingTool] = {},
+        user_defined_parsing_tool_map: dict[str, ParsingTool] | None = None,
     ):
         """
         Initialize a Dataset object.
@@ -161,7 +161,11 @@ class DataLoader:
         self.source = self._validate_source(source)
         self.path_or_data = self._validate_path_or_data(path_or_data)
         self.parsing = self._validate_parsing(parsing)
-        self.user_defined_parsing_tool_map = user_defined_parsing_tool_map
+        self.user_defined_parsing_tool_map = (
+            dict(user_defined_parsing_tool_map)
+            if user_defined_parsing_tool_map is not None
+            else {}
+        )
 
     def _validate_type(self, type: str) -> str:
         """

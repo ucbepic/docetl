@@ -27,8 +27,9 @@ def generate_and_validate_prompt(
     config: dict[str, Any],
     max_threads: int,
     console: Console,
-    inclusion_strings: list = [],
+    inclusion_strings: list | None = None,
 ) -> dict[str, Any]:
+    inclusion_strings = inclusion_strings or []
     max_retries = 3
     attempt = 0
     chat_history = [

@@ -139,7 +139,7 @@ class ChainingDirective(Directive):
         expected_input_keys: List[str],
         expected_output_keys: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
     ):
         """
         Use LLM to instantiate this directive by decomposing the original operation.
@@ -154,6 +154,8 @@ class ChainingDirective(Directive):
         Returns:
             ChainingInstantiateSchema: The structured output from the LLM.
         """
+        if message_history is None:
+            message_history = []
 
         message_history.extend(
             [
@@ -271,7 +273,7 @@ class ChainingDirective(Directive):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         optimize_goal="acc",
         global_default_model: str = None,
         **kwargs,
@@ -279,6 +281,8 @@ class ChainingDirective(Directive):
         """
         Instantiate the directive for a list of operators.
         """
+        if message_history is None:
+            message_history = []
         # Assert that there is only one target op
         assert (
             len(target_ops) == 1

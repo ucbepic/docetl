@@ -176,6 +176,31 @@ class APIWrapper(object):
                     + cache_creation
                 )
 
+    def _prepare_completion_kwargs(
+        self,
+        model: str,
+        litellm_completion_kwargs: dict[str, Any] | None = None,
+        *,
+        op_config: dict[str, Any] | None = None,
+        default_temperature: float | None = None,
+        include_snowflake_tools: bool = True,
+    ) -> dict[str, Any]:
+        """Return a fresh copy of LiteLLM completion kwargs normalized for ``model``."""
+        prepared = dict(litellm_completion_kwargs or {})
+        if default_temperature is not None:
+            prepared.setdefault("temperature", default_temperature)
+        if op_config:
+            output_cfg = op_config.get("output") or {}
+            if "n" in output_cfg:
+                prepared["n"] = output_cfg["n"]
+        if include_snowflake_tools and is_snowflake(model):
+            prepared["allowed_openai_params"] = ["tools", "tool_choice"]
+        if self.default_lm_api_base:
+            prepared.setdefault("api_base", self.default_lm_api_base)
+        if "gpt-5" in model:
+            prepared.pop("temperature", None)
+        return prepared
+
     @freezeargs
     def gen_embedding(self, model: str, input: list[str]) -> list[float]:
         """
@@ -250,8 +275,8 @@ class APIWrapper(object):
         timeout_seconds: int = 120,
         max_retries_per_timeout: int = 2,
         bypass_cache: bool = False,
-        litellm_completion_kwargs: dict[str, Any] = {},
-        op_config: dict[str, Any] = {},
+        litellm_completion_kwargs: dict[str, Any] | None = None,
+        op_config: dict[str, Any] | None = None,
     ) -> LLMResult:
         # Turn the output schema into a list of schemas
         output_schema = convert_dict_schema_to_list_schema(output_schema)
@@ -284,8 +309,8 @@ class APIWrapper(object):
         verbose: bool = False,
         bypass_cache: bool = False,
         initial_result: Any | None = None,
-        litellm_completion_kwargs: dict[str, Any] = {},
-        op_config: dict[str, Any] = {},
+        litellm_completion_kwargs: dict[str, Any] | None = None,
+        op_config: dict[str, Any] | None = None,
         agent_config: Any | None = None,
         parallel_session_id: str | None = None,
     ) -> LLMResult:
@@ -313,7 +338,10 @@ class APIWrapper(object):
         Returns:
             LLMResult: The response from _call_llm_with_cache.
         """
-        # Determine output mode using central enum
+        op_config = op_config or {}
+        litellm_completion_kwargs = dict(litellm_completion_kwargs or {})
+        messages = list(messages)
+
         output_mode_str = op_config.get("output", {}).get(
             "mode", OutputMode.TOOLS.value
         )
@@ -331,10 +359,6 @@ class APIWrapper(object):
             and self.runner.config.get("from_docwrangler", False)
         ):
             model = "azure/" + model
-
-        # Pop off temperature if it's gpt-5 in the model name
-        if "gpt-5" in model:
-            litellm_completion_kwargs.pop("temperature", None)
 
         total_cost = 0.0
         validated = False
@@ -411,13 +435,11 @@ class APIWrapper(object):
                             "llm_tokens", weight=approx_num_tokens
                         )
 
-                        # Pop off temperature if it's gpt-5 in the model name
                         gleaning_model = gleaning_config.get("model", model)
-                        validator_kwargs = litellm_completion_kwargs.copy()
-                        if "gpt-5" in gleaning_model:
-                            validator_kwargs.pop("temperature", None)
+                        validator_kwargs = self._prepare_completion_kwargs(
+                            gleaning_model, litellm_completion_kwargs
+                        )
 
-                        # Get params for should refine
                         should_refine_params = {
                             "type": "object",
                             "properties": {
@@ -429,18 +451,6 @@ class APIWrapper(object):
                         if "gemini" not in gleaning_model:
                             should_refine_params["additionalProperties"] = False
 
-                        # Add extra kwargs
-                        extra_kwargs = {}
-                        if self.default_lm_api_base:
-                            extra_kwargs["api_base"] = self.default_lm_api_base
-                        if is_snowflake(gleaning_model):
-                            extra_kwargs["allowed_openai_params"] = [
-                                "tools",
-                                "tool_choice",
-                            ]
-
-                        # Use router if available (for fallback models), otherwise use direct completion
-                        # When using router, ensure gleaning model is tried first, then fallback models
                         if self.router and self.fallback_models_config:
                             completion_fn = self._get_router_with_operation_model(
                                 gleaning_model
@@ -469,7 +479,6 @@ class APIWrapper(object):
                             ],
                             tool_choice="required",
                             **validator_kwargs,
-                            **extra_kwargs,
                         )
                         total_cost += completion_cost(validator_response)
                         self._track_token_usage(gleaning_model, validator_response)
@@ -605,8 +614,8 @@ class APIWrapper(object):
         verbose: bool = False,
         bypass_cache: bool = False,
         initial_result: Any | None = None,
-        litellm_completion_kwargs: dict[str, Any] = {},
-        op_config: dict[str, Any] = {},
+        litellm_completion_kwargs: dict[str, Any] | None = None,
+        op_config: dict[str, Any] | None = None,
         agent_config: Any | None = None,
     ) -> LLMResult:
         """
@@ -633,7 +642,9 @@ class APIWrapper(object):
         Raises:
             TimeoutError: If the call times out after retrying.
         """
-        # Determine output mode using central enum
+        op_config = op_config or {}
+        litellm_completion_kwargs = dict(litellm_completion_kwargs or {})
+
         output_mode_str = op_config.get("output", {}).get(
             "mode", OutputMode.TOOLS.value
         )
@@ -753,8 +764,8 @@ class APIWrapper(object):
         output_schema: dict[str, str],
         tools: str | None = None,
         scratchpad: str | None = None,
-        litellm_completion_kwargs: dict[str, Any] = {},
-        op_config: dict[str, Any] = {},
+        litellm_completion_kwargs: dict[str, Any] | None = None,
+        op_config: dict[str, Any] | None = None,
         use_structured_output: bool = False,
         agent_config: Any | None = None,
         parallel_session_id: str | None = None,
@@ -944,14 +955,10 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
         if self.runner.is_cancelled:
             raise asyncio.CancelledError("Operation was cancelled")
 
-        extra_litellm_kwargs = {}
-        extra_litellm_kwargs.update(litellm_completion_kwargs)
-        if "n" in op_config.get("output", {}).keys():
-            extra_litellm_kwargs["n"] = op_config["output"]["n"]
-        if is_snowflake(model):
-            extra_litellm_kwargs["allowed_openai_params"] = ["tools", "tool_choice"]
-        if self.default_lm_api_base:
-            extra_litellm_kwargs["api_base"] = self.default_lm_api_base
+        op_config = op_config or {}
+        extra_litellm_kwargs = self._prepare_completion_kwargs(
+            model, litellm_completion_kwargs, op_config=op_config
+        )
 
         if agent_config is not None:
             return run_openai_agent(
@@ -967,17 +974,10 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
                 litellm_completion_kwargs=extra_litellm_kwargs,
             )
 
-        # Use router if available (for fallback models), otherwise use direct completion
-        # When using router, ensure operation's model is tried first, then fallback models
         if self.router and self.fallback_models_config:
-            # Build model list with operation's model first, then fallback models
             completion_fn = self._get_router_with_operation_model(model)
         else:
             completion_fn = completion
-
-        # Pop off temperature if it's gpt-5 in the model name
-        if "gpt-5" in model:
-            extra_litellm_kwargs.pop("temperature", None)
 
         if use_structured_output:
             try:
@@ -1023,7 +1023,7 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
         *,
         system_prompt: str | None = None,
         top_logprobs: int | None = None,
-        litellm_completion_kwargs: dict[str, Any] = {},
+        litellm_completion_kwargs: dict[str, Any] | None = None,
     ) -> "tuple[Any, float]":
         """
         Single-token categorical classification with a calibrated confidence.
@@ -1052,7 +1052,7 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
         *,
         system_prompt: str | None = None,
         top_logprobs: int | None = None,
-        litellm_completion_kwargs: dict[str, Any] = {},
+        litellm_completion_kwargs: dict[str, Any] | None = None,
     ) -> "tuple[Any, float, float]":
         """
         Like :meth:`classify_with_logprob` but also returns the call's cost.
@@ -1111,12 +1111,12 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
             else min(max(len(labels) + 4, 10), 20)
         )
 
-        extra = dict(litellm_completion_kwargs)
-        extra.setdefault("temperature", 0)
-        if "gpt-5" in model:
-            extra.pop("temperature", None)
-        if self.default_lm_api_base and "api_base" not in extra:
-            extra["api_base"] = self.default_lm_api_base
+        extra = self._prepare_completion_kwargs(
+            model,
+            litellm_completion_kwargs,
+            default_temperature=0,
+            include_snowflake_tools=False,
+        )
 
         self.runner.blocking_acquire("llm_call", weight=1)
         if self.runner.is_cancelled:
@@ -1210,7 +1210,7 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
     def parse_llm_response(
         self,
         response: Any,
-        schema: dict[str, Any] = {},
+        schema: dict[str, Any] | None = None,
         tools: list[dict[str, str]] | None = None,
         manually_fix_errors: bool = False,
         use_structured_output: bool = False,
@@ -1219,6 +1219,7 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
         Parse the response from a language model.
         This function extracts the tool calls from the LLM response and returns the arguments
         """
+        schema = schema or {}
         try:
             if not response:
                 raise InvalidOutputError("No response from LLM", [{}], schema, [], [])
@@ -1251,7 +1252,7 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
     def _parse_llm_response_helper(
         self,
         response: Any,
-        schema: dict[str, Any] = {},
+        schema: dict[str, Any] | None = None,
         tools: list[dict[str, str]] | None = None,
         index: int = 0,
         use_structured_output: bool = False,
@@ -1274,6 +1275,7 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
         Raises:
             InvalidOutputError: If the response is not valid.
         """
+        schema = schema or {}
         # Handle structured output mode
         if use_structured_output:
             # Raw assistant content

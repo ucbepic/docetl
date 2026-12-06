@@ -65,6 +65,8 @@ jobs:
             tests/test_cascade_logprob.py
             tests/test_cascade_pairs.py
             tests/test_operation_registry.py
+            tests/test_immutability.py
+            tests/test_map_calibration_config.py
           )
           # The decision-model suite is introduced separately in PR #538.
           if [ -f tests/test_decision_models.py ]; then

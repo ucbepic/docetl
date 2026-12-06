@@ -157,11 +157,13 @@ class OperatorFusionDirective(Directive):
         self,
         original_ops: List[Dict],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
     ) -> tuple:
         """
         Call the LLM to generate the instantiate schema.
         """
+        if message_history is None:
+            message_history = []
         message_history.extend(
             [
                 {
@@ -299,13 +301,15 @@ def transform(input_doc):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         global_default_model: str = None,
         **kwargs,
     ):
         """
         Main method that orchestrates directive instantiation.
         """
+        if message_history is None:
+            message_history = []
         assert (
             len(target_ops) == 2
         ), "Operator fusion requires exactly two target operations"

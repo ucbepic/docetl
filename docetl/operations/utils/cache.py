@@ -90,9 +90,11 @@ def cache_key(
     output_schema: dict[str, str],
     scratchpad: str | None = None,
     system_prompt: dict[str, str] | None = None,
-    op_config: dict[str, Any] = {},
+    op_config: dict[str, Any] | None = None,
 ) -> str:
     """Generate a unique cache key based on function arguments."""
+    if op_config is None:
+        op_config = {}
     key_dict = {
         "model": model,
         "op_type": op_type,

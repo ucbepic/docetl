@@ -183,14 +183,16 @@ class SemanticAccessor:
         output: dict[str, Any] = None,
         *,
         output_schema: dict[str, Any] = None,
-        reduce_keys: str | list[str] = ["_all"],
+        reduce_keys: str | list[str] | None = None,
         **kwargs,
     ) -> pd.DataFrame:
         if output_schema is not None and output is None:
             output = {"schema": output_schema}
         if output is None:
             raise ValueError("'output' must be provided with a 'schema' key")
-        if isinstance(reduce_keys, str):
+        if reduce_keys is None:
+            reduce_keys = ["_all"]
+        elif isinstance(reduce_keys, str):
             reduce_keys = [reduce_keys]
 
         config = {
@@ -261,16 +263,20 @@ class SemanticAccessor:
         comparison_prompt: str | None = None,
         resolution_prompt: str | None = None,
         resolution_output: dict[str, Any] | None = None,
-        reduce_keys: str | list[str] = ["_all"],
-        resolve_kwargs: dict[str, Any] = {},
-        reduce_kwargs: dict[str, Any] = {},
+        reduce_keys: str | list[str] | None = None,
+        resolve_kwargs: dict[str, Any] | None = None,
+        reduce_kwargs: dict[str, Any] | None = None,
     ) -> pd.DataFrame:
         if output_schema is not None and output is None:
             output = {"schema": output_schema}
         if output is None:
             raise ValueError("'output' must be provided with a 'schema' key")
-        if isinstance(reduce_keys, str):
+        if reduce_keys is None:
+            reduce_keys = ["_all"]
+        elif isinstance(reduce_keys, str):
             reduce_keys = [reduce_keys]
+        resolve_kwargs = resolve_kwargs or {}
+        reduce_kwargs = reduce_kwargs or {}
 
         input_data = self._df.to_dict("records")
 

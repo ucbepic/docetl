@@ -57,8 +57,9 @@ class OperationCreator:
         summary_prompt: str | None = None,
         summary_model: str | None = None,
         header_extraction_prompt: str = "",
-        header_output_schema: dict[str, Any] = {},
+        header_output_schema: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        header_output_schema = header_output_schema or {}
         pipeline: list[dict[str, Any]] = []
         chunk_size = int(chunk_info["chunk_size"] * 1.5)
         split_name = f"split_{op_config['name']}"

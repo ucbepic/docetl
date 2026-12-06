@@ -241,11 +241,13 @@ class IsolatingSubtasksDirective(Directive):
         self,
         original_op: Dict,
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
     ):
         """
         Call the LLM to generate the instantiate schema with validation.
         """
+        if message_history is None:
+            message_history = []
         message_history.extend(
             [
                 {
@@ -388,13 +390,15 @@ class IsolatingSubtasksDirective(Directive):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         global_default_model: str = None,
         **kwargs,
     ):
         """
         Main method that orchestrates directive instantiation.
         """
+        if message_history is None:
+            message_history = []
         assert len(target_ops) == 1, "This directive requires exactly one target op"
 
         target_op_config = [op for op in operators if op["name"] == target_ops[0]][0]

@@ -33,7 +33,7 @@ class Node:
         yaml_file_path: str,
         parent: Node | None = None,
         c: float = 1.414,
-        message_history=[],
+        message_history: list | None = None,
         id: int | None = None,
         is_multi_instance: bool = False,
         console=None,
@@ -62,7 +62,7 @@ class Node:
         self.cost = -1.0
         self.sample_result = []
         self.latest_action = None
-        self.message_history = message_history
+        self.message_history = list(message_history) if message_history is not None else []
         self.memo = []
         self.is_multi_instance = is_multi_instance
 

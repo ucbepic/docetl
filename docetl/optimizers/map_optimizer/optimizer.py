@@ -241,7 +241,7 @@ class MapOptimizer:
         self,
         op_config: dict[str, Any],
         input_data: list[dict[str, Any]],
-        plan_types: list[str] | None = ["chunk", "proj_synthesis", "glean"],
+        plan_types: list[str] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
         """
         Optimize the given operation configuration for the input data.
@@ -252,6 +252,8 @@ class MapOptimizer:
             - Compare with baseline
             - Selectively try chunking plans based on initial results
         """
+        if plan_types is None:
+            plan_types = ["chunk", "proj_synthesis", "glean"]
         # Verify that the plan types are valid
         for plan_type in plan_types:
             if plan_type not in ["chunk", "proj_synthesis", "glean"]:

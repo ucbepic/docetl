@@ -203,10 +203,10 @@ class ReduceOperation(BaseOperation):
         self.fold_times = deque(maxlen=self.max_samples)
         self.merge_times = deque(maxlen=self.max_samples)
         self.lock = Lock()
-        self.config["reduce_key"] = (
+        self.reduce_keys: list[str] = (
             [self.config["reduce_key"]]
             if isinstance(self.config["reduce_key"], str)
-            else self.config["reduce_key"]
+            else list(self.config["reduce_key"])
         )
         self.intermediates = {}
         self.lineage_keys = self.config.get("output", {}).get("lineage", [])
@@ -253,9 +253,7 @@ class ReduceOperation(BaseOperation):
                 f"Using gleaning with validation prompt: {self.config.get('gleaning', {}).get('validation_prompt', '')}"
             )
 
-        reduce_keys = self.config["reduce_key"]
-        if isinstance(reduce_keys, str):
-            reduce_keys = [reduce_keys]
+        reduce_keys = self.reduce_keys
         input_schema = self.config.get("input", {}).get("schema", {})
 
         if self.status:
@@ -311,7 +309,7 @@ class ReduceOperation(BaseOperation):
             try:
                 retrieval_context = self._maybe_build_retrieval_context(
                     {
-                        "reduce_key": dict(zip(self.config["reduce_key"], key)),
+                        "reduce_key": dict(zip(self.reduce_keys, key)),
                         "inputs": group_list,
                     }
                 )
@@ -434,7 +432,7 @@ class ReduceOperation(BaseOperation):
 
         if self.config.get("persist_intermediates", False):
             for result in results:
-                key = tuple(result[k] for k in self.config["reduce_key"])
+                key = tuple(result[k] for k in self.reduce_keys)
                 if key in self.intermediates:
                     result[f"_{self.config['name']}_intermediates"] = (
                         self.intermediates[key]
@@ -488,7 +486,7 @@ class ReduceOperation(BaseOperation):
         embedding_model = value_sampling["embedding_model"]
         query_text = strict_render(
             value_sampling["query_text"],
-            {"reduce_key": dict(zip(self.config["reduce_key"], key))},
+            {"reduce_key": dict(zip(self.reduce_keys, key))},
         )
 
         embeddings, cost = get_embeddings_for_clustering(
@@ -822,7 +820,7 @@ class ReduceOperation(BaseOperation):
             {
                 "inputs": batch,
                 "output": current_output,
-                "reduce_key": dict(zip(self.config["reduce_key"], key)),
+                "reduce_key": dict(zip(self.reduce_keys, key)),
                 "retrieval_context": retrieval_context or "",
             },
         )
@@ -862,7 +860,7 @@ class ReduceOperation(BaseOperation):
         if response.validated:
             folded_output = self._parse_reduce_response(response.response)
 
-            folded_output.update(dict(zip(self.config["reduce_key"], key)))
+            folded_output.update(dict(zip(self.reduce_keys, key)))
             fold_cost = response.total_cost
 
             return folded_output, fold_prompt, fold_cost
@@ -890,7 +888,7 @@ class ReduceOperation(BaseOperation):
             self.config["merge_prompt"],
             {
                 "outputs": outputs,
-                "reduce_key": dict(zip(self.config["reduce_key"], key)),
+                "reduce_key": dict(zip(self.reduce_keys, key)),
                 "retrieval_context": retrieval_context or "",
             },
         )
@@ -929,7 +927,7 @@ class ReduceOperation(BaseOperation):
 
         if response.validated:
             merged_output = self._parse_reduce_response(response.response)
-            merged_output.update(dict(zip(self.config["reduce_key"], key)))
+            merged_output.update(dict(zip(self.reduce_keys, key)))
             merge_cost = response.total_cost
             return merged_output, merge_prompt, merge_cost
 
@@ -1008,7 +1006,7 @@ class ReduceOperation(BaseOperation):
         prompt = strict_render(
             self.config["prompt"],
             {
-                "reduce_key": dict(zip(self.config["reduce_key"], key)),
+                "reduce_key": dict(zip(self.reduce_keys, key)),
                 "inputs": group_list,
                 "retrieval_context": retrieval_context or "",
             },
@@ -1048,7 +1046,7 @@ class ReduceOperation(BaseOperation):
 
         if response.validated:
             output = self._parse_reduce_response(response.response)
-            output.update(dict(zip(self.config["reduce_key"], key)))
+            output.update(dict(zip(self.reduce_keys, key)))
 
             return output, prompt, item_cost
         return None, prompt, item_cost

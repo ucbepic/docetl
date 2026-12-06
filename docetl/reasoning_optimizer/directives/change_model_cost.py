@@ -244,7 +244,7 @@ class ChangeModelCostDirective(Directive):
         original_op: Dict,
         agent_llm: str,
         dataset: str,
-        message_history: list = [],
+        message_history: list | None = None,
         model_stats: Dict = None,
     ):
         """
@@ -260,6 +260,8 @@ class ChangeModelCostDirective(Directive):
         Returns:
             ChangeModelInstantiateSchema: The structured output from the LLM.
         """
+        if message_history is None:
+            message_history = []
 
         # If target_model is specified, use it directly without LLM call
         if self.target_model:
@@ -343,7 +345,7 @@ class ChangeModelCostDirective(Directive):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         global_default_model: str = None,
         dataset: str = None,
         model_stats: Dict = None,
@@ -364,6 +366,8 @@ class ChangeModelCostDirective(Directive):
             allowed_model_list: List of allowed models (optional)
             **kwargs: Additional keyword arguments
         """
+        if message_history is None:
+            message_history = []
         # Update allowed_model_list if provided
         if allowed_model_list is not None:
             self.allowed_model_list = allowed_model_list

@@ -61,10 +61,10 @@ class Pipeline:
         operations: list[OpType],
         steps: list[PipelineStep],
         output: PipelineOutput,
-        parsing_tools: list[ParsingTool | Callable] = [],
+        parsing_tools: list[ParsingTool | Callable] | None = None,
         default_model: str | None = None,
         rate_limits: dict[str, int] | None = None,
-        optimizer_config: dict[str, Any] = {},
+        optimizer_config: dict[str, Any] | None = None,
         **kwargs,
     ):
         self.name = name
@@ -80,11 +80,11 @@ class Pipeline:
                     name=tool.__name__, function_code=inspect.getsource(tool)
                 )
             )
-            for tool in parsing_tools
+            for tool in (parsing_tools or [])
         ]
         self.default_model = default_model
         self.rate_limits = rate_limits
-        self.optimizer_config = optimizer_config
+        self.optimizer_config = dict(optimizer_config) if optimizer_config else {}
 
         self.other_config = kwargs
 

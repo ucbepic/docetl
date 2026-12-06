@@ -41,10 +41,11 @@ class Optimizer:
         runner: "DSLRunner",
         rewrite_agent_model: str = "gpt-5.1",
         judge_agent_model: str = "gpt-4o-mini",
-        litellm_kwargs: dict[str, Any] = {},
+        litellm_kwargs: dict[str, Any] | None = None,
         resume: bool = False,
         timeout: int = 60,
     ):
+        litellm_kwargs = litellm_kwargs or {}
         self.config = runner.config
         self.console = runner.console
         self.max_threads = runner.max_threads

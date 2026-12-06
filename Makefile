@@ -24,7 +24,7 @@ install:
 	export PATH=$$HOME/.local/bin:$$PATH && uv run pre-commit install
 
 mypy:
-	uv run mypy
+	uv run python scripts/check_mypy.py
 
 update:
 	uv lock --upgrade

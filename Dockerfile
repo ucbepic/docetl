@@ -1,23 +1,19 @@
 # Build stage for Python dependencies
 FROM python:3.11-slim AS python-builder
 
-# Install curl and uv for dependency management
-RUN apt-get update && apt-get install -y curl ca-certificates && rm -rf /var/lib/apt/lists/* && \
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-ENV PATH="/root/.local/bin:$PATH"
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 ENV DOCETL_HOME_DIR="/docetl-data"
 
 WORKDIR /app
 
-COPY pyproject.toml ./
+# Install third-party runtime dependencies + extras first so source edits reuse this layer
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-install-project --no-dev --all-extras
+
 COPY docetl/ ./docetl/
 COPY server/ ./server/
-COPY tests/ ./tests/
-RUN touch README.md
-
-# Create venv and sync only runtime + extras (omit dev deps)
-RUN uv venv && \
-    uv sync --all-extras
+RUN touch README.md && \
+    uv sync --frozen --no-dev --all-extras
 
 # Build stage for Node.js dependencies
 FROM node:20-alpine AS node-builder
@@ -28,7 +24,7 @@ WORKDIR /app/website
 ENV DOCETL_HOME_DIR="/docetl-data"
 
 COPY website/package*.json ./
-RUN npm install
+RUN npm ci
 COPY website/ ./
 RUN npm run build
 

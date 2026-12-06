@@ -45,6 +45,7 @@ nav:
           - Reduce: operators/reduce.md
           - Parallel Map: operators/parallel-map.md
           - Filter: operators/filter.md
+          - Decide: operators/decide.md
           - Equijoin: operators/equijoin.md
           - Rank: operators/rank.md
           - Extract: operators/extract.md

@@ -69,7 +69,7 @@ def _create_router(console, fallback_models: list, router_type: str) -> Any | No
     if not model_list:
         return None
     try:
-        kwargs = {"model_list": model_list}
+        kwargs: dict[str, Any] = {"model_list": model_list}
         if len(names) > 1:
             kwargs["fallbacks"] = [
                 {names[i]: names[i + 1 :]} for i in range(len(names) - 1)

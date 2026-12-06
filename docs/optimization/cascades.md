@@ -73,8 +73,12 @@ pipeline.yaml` or `.collect()` as usual.
 
 | Parameter | Type | Description | Default |
 |---|---|---|---|
-| `proxy_model` | string | The cheap model for the proxy pass (required). A chat model or an embedding model — see below | — |
-| `guarantee` | string | `accuracy`, `precision`, or `recall` (see [Guarantees](#guarantees)) | operator-specific |
+| `proxy_model` | string | The cheap model for the proxy pass (required). A chat model, an embedding model, or a decision model (e.g. `typesafe/jev-latest`) — see below | — |
+| `proxy_mode` | string | Override proxy backend detection: `auto`, `logprob`, `embedding`, or `decision`. Use `decision` for custom LiteLLM gateway aliases (e.g. `litellm_proxy/decision/jev`) or dual-mode chat/decision models (e.g. `openai/gpt-6-luna`) | `auto` |
+| `proxy_completion_kwargs` | dict | Request options for the decision proxy, such as `api_base`, `api_key`, or `extra_headers`. Put oracle options in the operation’s `litellm_completion_kwargs`. | `{}` |
+| `proxy_instructions` | string | Explicit yes/no question sent to a decision-model proxy (required when `state_keys` is set; only valid for decision proxies) | Generic truth check over rendered prompt |
+| `state_keys` | list[str] | Row field paths sent as structured `state` to a decision-model proxy instead of the rendered prompt (requires `proxy_instructions`; only valid for decision proxies) | — |
+| `guarantee` | string | `accuracy`, `precision`, `recall`, or `precision+recall` (see [Guarantees](#guarantees)) | operator-specific |
 | `target` | float | Target value for the guarantee metric, strictly inside `(0, 1)` (required) | — |
 | `delta` | float | Failure probability; the guarantee holds with probability `1 - delta` | `0.05` |
 | `label_budget` | int | Maximum oracle calls spent learning the confidence threshold (`precision` / `recall` only; `precision+recall` adapts its oracle usage and ignores this) | `400` |
@@ -125,6 +129,46 @@ the oracle.
             "proxy_model": "text-embedding-3-small",
             "target": 0.95,
             "label_budget": 200,  # half is used to fit the regression
+        },
+    )
+    ```
+
+### Decision models as the proxy
+
+`proxy_model` can also be a **decision / System One model** (such as `typesafe/jev-latest`, `gemini/gemini-decision-1`, or `openai/gpt-6-luna` / a LiteLLM proxy alias with `proxy_mode: decision`). Decision-only providers are auto-detected; dual-mode models registered as chat models in LiteLLM (such as `openai/gpt-6-luna`) and custom gateway aliases require `proxy_mode: decision`. Decision models return calibrated `noul` probabilities directly via `litellm.systemone()`, avoiding provider `logprobs` restrictions and producing well-calibrated scores for BARGAIN's threshold search.
+
+By default, the rendered operation prompt is passed as `state`. For cleaner separation, set `state_keys` and `proxy_instructions` so raw document fields go into `state` and the criterion goes into `instructions`:
+
+=== "YAML"
+
+    ```yaml
+    - name: is_relevant
+      type: filter
+      model: gpt-4o
+      prompt: "Is this ticket about billing or refunds?\nSubject: {{ input.subject }}\nBody: {{ input.body }}"
+      output: { schema: { keep: "bool" } }
+      cascade:
+        proxy_model: typesafe/jev-latest
+        proxy_instructions: "Is this ticket about billing or refunds?"
+        state_keys: [subject, body]
+        guarantee: recall
+        target: 0.95
+    ```
+
+=== "Python"
+
+    ```python
+    pipeline = pipeline.filter(
+        name="is_relevant",
+        model="gpt-4o",
+        prompt="Is this ticket about billing or refunds?\nSubject: {{ input.subject }}\nBody: {{ input.body }}",
+        output={"schema": {"keep": "bool"}},
+        cascade={
+            "proxy_model": "typesafe/jev-latest",
+            "proxy_instructions": "Is this ticket about billing or refunds?",
+            "state_keys": ["subject", "body"],
+            "guarantee": "recall",
+            "target": 0.95,
         },
     )
     ```

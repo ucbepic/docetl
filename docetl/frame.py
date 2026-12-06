@@ -416,6 +416,38 @@ class Frame:
             },
         )
 
+    def decide(
+        self,
+        name: str | None = None,
+        *,
+        questions: dict[str, dict[str, Any]],
+        model: str | None = None,
+        state_keys: list[str] | None = None,
+        state: str | None = None,
+        include_scores: bool = False,
+        drop_keys: list[str] | None = None,
+        timeout: int | None = None,
+        limit: int | None = None,
+        litellm_completion_kwargs: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Frame:
+        return self._append_op(
+            "decide",
+            name,
+            {
+                "questions": questions,
+                "model": model,
+                "state_keys": state_keys,
+                "state": state,
+                "include_scores": include_scores,
+                "drop_keys": drop_keys,
+                "timeout": timeout,
+                "limit": limit,
+                "litellm_completion_kwargs": litellm_completion_kwargs,
+                **kwargs,
+            },
+        )
+
     def filter(
         self,
         name: str | None = None,

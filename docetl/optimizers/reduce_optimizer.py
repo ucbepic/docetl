@@ -283,10 +283,12 @@ class ReduceOptimizer:
         # Prepare the message for the LLM
         messages = [{"role": "user", "content": formatted_prompt}]
 
-        # Truncate the messages to fit the model's context window
-        truncated_messages = truncate_messages(
-            messages, self.config.get("model", self.default_model)
+        model = self.config.get(
+            "model", self.config.get("default_model", "gpt-4o-mini")
         )
+
+        # Truncate the messages to fit the model's context window
+        truncated_messages = truncate_messages(messages, model)
 
         # Query the LLM for preprocessing suggestions
         preprocessing_prompt = (
@@ -297,7 +299,7 @@ class ReduceOptimizer:
         )
 
         preprocessing_response = self.llm_client.generate_rewrite(
-            model=self.config.get("model", self.default_model),
+            model=model,
             messages=[{"role": "user", "content": preprocessing_prompt}],
             response_format={
                 "type": "json_object",

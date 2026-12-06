@@ -70,6 +70,7 @@ tests/data/get_freshstack.py
 !*lotus_evaluation.json
 !*pz_evaluation.json
 !*pz_*_evaluation.json
+!mypy-baseline.json
 *.png
 graph.py
 graph_baseline.py

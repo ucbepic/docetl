@@ -129,7 +129,7 @@ def safe_eval(expression: str, output: dict[str, Any]) -> bool:
         return bool(aeval(expression))
     except Exception:
         try:
-            return bool(eval(expression, locals={"output": output}))
+            return bool(eval(expression, {}, {"output": output}))
         except Exception:
             return False
 

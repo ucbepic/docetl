@@ -50,6 +50,10 @@ jobs:
           uv run --no-sync ruff check docetl server
           uv run --no-sync ruff check --preview --select PLW1514 docetl server
 
+      - name: Run mypy baseline check
+        if: matrix.python-version == '3.12'
+        run: uv run --no-sync python scripts/check_mypy.py
+
       - name: Run credential-independent tests
         run: |
           TESTS=(
@@ -67,6 +71,7 @@ jobs:
             tests/test_operation_registry.py
             tests/test_immutability.py
             tests/test_map_calibration_config.py
+            tests/test_mypy_check.py
           )
           # The decision-model suite is introduced separately in PR #538.
           if [ -f tests/test_decision_models.py ]; then

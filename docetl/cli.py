@@ -46,7 +46,7 @@ def build(
 
     import yaml as yaml_lib
 
-    with open(yaml_file, "r") as f:
+    with open(yaml_file, "r", encoding="utf-8") as f:
         config = yaml_lib.safe_load(f)
 
     optimizer_config = config.get("optimizer_config", {})

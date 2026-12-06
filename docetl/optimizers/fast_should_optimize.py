@@ -66,7 +66,7 @@ class FastShouldOptimizeAnalyzer:
                 f"No output file found at {output_path}. "
                 "Run the operation first to generate outputs."
             )
-        with open(output_path, "r") as f:
+        with open(output_path, "r", encoding="utf-8") as f:
             return json.load(f)
 
     def find_previous_operation(

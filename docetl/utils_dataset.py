@@ -98,7 +98,7 @@ def get_dataset_stats(yaml_path: str, dataset_name: str | None = None) -> str:
         str: Formatted dataset statistics
     """
     # Load the YAML config to get the data path
-    with open(yaml_path, "r") as f:
+    with open(yaml_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
     # Extract dataset info from config
@@ -120,7 +120,7 @@ def get_dataset_stats(yaml_path: str, dataset_name: str | None = None) -> str:
 
     # Load the data
     try:
-        with open(data_path, "r") as f:
+        with open(data_path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
         return compute_dataset_stats(data, actual_dataset_name)

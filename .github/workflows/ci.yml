@@ -45,10 +45,16 @@ jobs:
         # --all-extras pulls ~3.7 GB of unused CUDA/PyTorch/PaddlePaddle wheels.
         run: uv sync --frozen --all-groups --extra retrieval
 
+      - name: Lint (ruff)
+        run: |
+          uv run --no-sync ruff check docetl server
+          uv run --no-sync ruff check --preview --select PLW1514 docetl server
+
       - name: Run credential-independent tests
         run: |
           TESTS=(
             tests/basic/test_code_operations.py
+            tests/basic/test_utf8_io.py
             tests/test_plan_traits.py
             tests/test_plan_schema.py
             tests/test_plan_roundtrip.py

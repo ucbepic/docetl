@@ -281,7 +281,7 @@ class Pipeline:
 
     def to_yaml(self, path: str) -> None:
         config = self._to_dict()
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             yaml.safe_dump(config, f)
 
         print(f"[green]Pipeline saved to {path}[/green]")

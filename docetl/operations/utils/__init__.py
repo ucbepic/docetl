@@ -46,4 +46,6 @@ __all__ = [
     "strict_render",
     "validate_output_types",
     "lookup_field",
+    "stealth_browser_sync",
+    "stealth_browser_async",
 ]

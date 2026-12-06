@@ -293,7 +293,7 @@ class MOAROptimizer:
             )
             target_dir.mkdir(parents=True, exist_ok=True)
             yaml_path = target_dir / "pipeline.yaml"
-            with open(yaml_path, "w") as f:
+            with open(yaml_path, "w", encoding="utf-8") as f:
                 yaml.dump(pipeline, f, default_flow_style=False, sort_keys=False)
             return str(yaml_path)
 
@@ -344,7 +344,7 @@ class MOAROptimizer:
 
     def _infer_dataset_info(self) -> tuple[str, str]:
         """Infer dataset path and name from the pipeline YAML."""
-        with open(self.pipeline_path, "r") as f:
+        with open(self.pipeline_path, "r", encoding="utf-8") as f:
             config = yaml.safe_load(f)
 
         datasets = config.get("datasets", {})
@@ -393,7 +393,7 @@ class MOAROptimizer:
         """
         from docetl.moar import MOARSearch
 
-        with open(self.pipeline_path, "r") as f:
+        with open(self.pipeline_path, "r", encoding="utf-8") as f:
             pipeline_config = yaml.safe_load(f)
         if pipeline_config.get("interactive_ui", False):
             DOCETL_CONSOLE.log(
@@ -404,7 +404,7 @@ class MOAROptimizer:
             )
 
         DOCETL_CONSOLE.log("[bold blue]MOAROptimizer: loading dataset...[/bold blue]")
-        with open(self._dataset_path, "r") as f:
+        with open(self._dataset_path, "r", encoding="utf-8") as f:
             dataset_data = json.load(f)
         sample_input = (
             dataset_data[:5] if isinstance(dataset_data, list) else dataset_data
@@ -514,7 +514,7 @@ class MOAROptimizer:
         }
 
         summary_file = self._save_dir / "experiment_summary.json"
-        with open(summary_file, "w") as f:
+        with open(summary_file, "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=2)
 
         if result.frontier:
@@ -527,5 +527,5 @@ class MOAROptimizer:
                 }
                 for p in result.frontier
             ]
-            with open(pareto_file, "w") as f:
+            with open(pareto_file, "w", encoding="utf-8") as f:
                 json.dump(pareto_data, f, indent=2)

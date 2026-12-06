@@ -2,12 +2,10 @@ from fastapi import APIRouter, UploadFile, File, Header
 import tempfile
 import os
 import aiohttp
-from pathlib import Path
 from urllib.parse import urljoin
-from azure.ai.documentintelligence.models import AnalyzeDocumentRequest, AnalyzeResult, DocumentContentFormat
+from azure.ai.documentintelligence.models import AnalyzeDocumentRequest, DocumentContentFormat
 from azure.ai.documentintelligence import DocumentIntelligenceClient
 from azure.core.credentials import AzureKeyCredential
-import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 import base64

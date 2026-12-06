@@ -254,7 +254,7 @@ class Optimizer:
 
         if self.resume:
             if os.path.exists(self.optimized_ops_path):
-                with open(self.optimized_ops_path, "r") as f:
+                with open(self.optimized_ops_path, "r", encoding="utf-8") as f:
                     partial_optimized_config = yaml.safe_load(f)
                     self.console.log(
                         "[yellow]Loading partially optimized pipeline from checkpoint...[/yellow]"
@@ -375,7 +375,7 @@ class Optimizer:
 
     def checkpoint_optimized_ops(self) -> None:
         clean_config = self.clean_optimized_config()
-        with open(self.optimized_ops_path, "w") as f:
+        with open(self.optimized_ops_path, "w", encoding="utf-8") as f:
             yaml.safe_dump(clean_config, f, default_flow_style=False, width=80)
 
     def clean_optimized_config(self) -> dict:
@@ -507,7 +507,7 @@ class Optimizer:
     def save_optimized_config(self, optimized_config_path: str):
         resolved_config = self.clean_optimized_config()
 
-        with open(optimized_config_path, "w") as f:
+        with open(optimized_config_path, "w", encoding="utf-8") as f:
             yaml.safe_dump(resolved_config, f, default_flow_style=False, width=80)
             self.console.log(
                 f"[green italic]💾 Optimized config saved to {optimized_config_path}[/green italic]"

@@ -341,7 +341,7 @@ def save_pareto_frontier_results(
 
     # Save to file
     frontier_file = output_path / "pareto_frontier.json"
-    with open(frontier_file, "w") as f:
+    with open(frontier_file, "w", encoding="utf-8") as f:
         json.dump(frontier_summary, f, indent=2)
 
     DOCETL_CONSOLE.log(f"📊 Pareto frontier results written to {frontier_file}")
@@ -434,7 +434,7 @@ def run_evaluation(
     # Save evaluation results
     if eval_results:
         eval_out_file = output_path / "evaluation_metrics.json"
-        with open(eval_out_file, "w") as f:
+        with open(eval_out_file, "w", encoding="utf-8") as f:
             json.dump(eval_results, f, indent=2)
         DOCETL_CONSOLE.log(f"📊 Evaluation results written to {eval_out_file}")
 

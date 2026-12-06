@@ -16,7 +16,7 @@ from docetl.reasoning_optimizer.directives import (
 from docetl.reasoning_optimizer.load_data import load_input_doc
 from docetl.utils import load_config
 
-from .op_descriptions import *  # noqa: F403, F405
+from .op_descriptions import *  # noqa: F403
 
 # argparse removed - use experiments/reasoning/run_baseline.py for CLI
 
@@ -224,14 +224,14 @@ def update_yaml_operations(input_file_path, output_file_path, new_operations):
         new_operations (list): List of operation dictionaries to replace the original operations
     """
     # Load the original YAML file
-    with open(input_file_path, "r") as file:
+    with open(input_file_path, "r", encoding="utf-8") as file:
         config = yaml.safe_load(file)
 
     # Replace the operations section
     config["operations"] = new_operations
 
     # Write the modified config to a new YAML file
-    with open(output_file_path, "w") as file:
+    with open(output_file_path, "w", encoding="utf-8") as file:
         yaml.dump(
             config, file, default_flow_style=False, allow_unicode=True, sort_keys=False
         )
@@ -284,7 +284,7 @@ def save_message_history(message_history, filepath):
         message_history (list): List of message dictionaries
         filepath (str): Path to save the message history
     """
-    with open(filepath, "w") as f:
+    with open(filepath, "w", encoding="utf-8") as f:
         json.dump(message_history, f, indent=2)
     print(f"Message history saved to: {filepath}")
 
@@ -300,7 +300,7 @@ def load_message_history(filepath):
         list: List of message dictionaries, or empty list if file doesn't exist
     """
     if os.path.exists(filepath):
-        with open(filepath, "r") as f:
+        with open(filepath, "r", encoding="utf-8") as f:
             return json.load(f)
     return []
 
@@ -340,10 +340,10 @@ def run_single_iteration(
     # Use provided sample data
     random_sample = sample_data if sample_data is not None else []
 
-    with open(yaml_path, "r") as f:
+    with open(yaml_path, "r", encoding="utf-8") as f:
         input_query = f.read()
 
-    with open(yaml_path, "r") as file:
+    with open(yaml_path, "r", encoding="utf-8") as file:
         config = yaml.safe_load(file)
 
     global_default_model = config.get("default_model")
@@ -381,7 +381,7 @@ def run_single_iteration(
         # Log directive and target ops to baseline_log.txt in the same directory as output YAML
         log_file_path = os.path.join(save_dir, "baseline_log.txt")
         log_message = f"Iteration {iteration_num}: Directive: {directive}, Target ops: {target_ops}\n"
-        with open(log_file_path, "a") as log_file:
+        with open(log_file_path, "a", encoding="utf-8") as log_file:
             log_file.write(log_message)
 
     except Exception as e:
@@ -426,7 +426,7 @@ def run_single_iteration(
     orig_config["bypass_cache"] = True
 
     # Save the modified config
-    with open(output_file_path, "w") as file:
+    with open(output_file_path, "w", encoding="utf-8") as file:
         yaml.dump(
             orig_config,
             file,
@@ -452,7 +452,7 @@ def run_single_iteration(
             orig_config["pipeline"]["output"]["path"] = json_output_path
 
             # Save updated YAML with new output path
-            with open(output_file_path, "w") as file:
+            with open(output_file_path, "w", encoding="utf-8") as file:
                 yaml.dump(
                     orig_config,
                     file,

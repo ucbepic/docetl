@@ -13,7 +13,7 @@ from docetl.operations.utils.api import OutputMode
 
 # Re-exported for backwards compatibility; the canonical definition now lives in
 # cascade_runner so all operators share one config.
-from docetl.operations.utils.cascade_runner import (  # noqa: F401
+from docetl.operations.utils.cascade_runner import (
     CascadeConfig,
     CascadeMixin,
 )

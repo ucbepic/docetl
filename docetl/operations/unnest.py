@@ -42,7 +42,7 @@ def _field_path(expression):
         node = node.node
     if not isinstance(node, nodes.Name):
         # The string contains an invalid expression, not an invalid argument type.
-        raise ValueError(error)  # noqa: TRY004
+        raise ValueError(error)
     parts.append(node.name)
     return tuple(reversed(parts))
 

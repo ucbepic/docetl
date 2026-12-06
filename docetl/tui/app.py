@@ -110,7 +110,7 @@ class DocetlTUI(App):
     def _run_pipeline(self) -> None:
         try:
             self.result_cost = self.runner.load_run_save()
-        except BaseException as exc:  # noqa: BLE001 - surface any failure in the UI
+        except BaseException as exc:
             self.error = exc
             try:
                 self.tracker.pipeline_done()

@@ -340,7 +340,7 @@ class MapResolveToMapWithCategoriesDirective(Directive):
         sample_data = None
         if dataset:
             try:
-                with open(dataset, "r") as f:
+                with open(dataset, "r", encoding="utf-8") as f:
                     sample_data = json.load(f)
             except Exception:
                 pass  # Ignore if we can't load sample data

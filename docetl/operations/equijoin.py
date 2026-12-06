@@ -12,12 +12,16 @@ from typing import Any, Optional
 
 import numpy as np
 from litellm import model_cost
-from pydantic import field_validator
+from pydantic import Field, field_validator, model_validator
 from rich.console import Console
 from rich.prompt import Confirm
 
 from docetl.operations.base import BaseOperation
 from docetl.operations.utils import strict_render
+from docetl.operations.utils.api import (
+    decision_noul_options,
+    uses_decision_model,
+)
 from docetl.operations.utils.blocking import RuntimeBlockingOptimizer
 from docetl.operations.utils.cascade_runner import CascadeConfig, CascadeMixin
 from docetl.operations.utils.progress import RichLoopBar
@@ -71,6 +75,9 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
         limits: dict[str, int] | None = None
         comparison_model: str | None = None
         cascade: Optional[CascadeConfig] = None
+        decision_model: bool | None = None
+        decision_instructions: str | None = None
+        decision_threshold: float | None = Field(None, ge=0.0, le=1.0)
         optimize: bool | None = None
         embedding_model: str | None = None
         embedding_batch_size: int | None = None
@@ -79,6 +86,16 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
         blocking_keys: dict[str, list[str]] | None = None
         timeout: int | None = None
         litellm_completion_kwargs: dict[str, Any] = {}
+
+        @model_validator(mode="after")
+        def validate_decision_model_constraints(self) -> Any:
+            if uses_decision_model(
+                {"decision_model": self.decision_model}, self.comparison_model
+            ) and self.gleaning is not None:
+                raise ValueError(
+                    "Decision models do not support 'gleaning' on equijoin."
+                )
+            return self
 
         @field_validator("blocking_keys")
         def validate_blocking_keys(cls, v):
@@ -164,6 +181,28 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
         except Exception as e:
             self.console.log(f"[red]Error rendering prompt: {e}[/red]")
             return False, 0
+        if uses_decision_model(self.config, model):
+            if self.config.get("gleaning") is not None:
+                raise ValueError(
+                    "Decision models do not support 'gleaning' on equijoin."
+                )
+            decision_instructions, decision_threshold = decision_noul_options(
+                self.config
+            )
+            is_match, _prob, cost = (
+                self.runner.api.classify_with_decision_model_with_cost(
+                    model,
+                    prompt,
+                    instructions=decision_instructions,
+                    positive_label=True,
+                    negative_label=False,
+                    threshold=decision_threshold,
+                    timeout_seconds=timeout_seconds,
+                    bypass_cache=self.config.get("bypass_cache", self.bypass_cache),
+                    extra_kwargs=self.config.get("litellm_completion_kwargs", {}),
+                )
+            )
+            return bool(is_match), cost
         response = self.runner.api.call_llm(
             model,
             "compare",
@@ -198,7 +237,7 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
             return [], 0.0
 
         comparison_prompt = self.config["comparison_prompt"]
-        oracle_model = self.config.get("comparison_model", self.default_model)
+        oracle_model = self.config.get("comparison_model") or self.default_model
 
         def render_messages(pair: tuple) -> list[dict[str, str]]:
             left_item, right_item = pair
@@ -216,7 +255,7 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
                 oracle_model,
                 left_item,
                 right_item,
-                self.config.get("timeout", 120),
+                self.config.get("timeout") or 120,
                 self.config.get("max_retries_per_timeout", 2),
             )
             return bool(is_match_label), cost
@@ -334,10 +373,10 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
             def compare_fn_for_optimization(left_item, right_item):
                 return self.compare_pair(
                     self.config["comparison_prompt"],
-                    self.config.get("comparison_model", self.default_model),
+                    self.config.get("comparison_model") or self.default_model,
                     left_item,
                     right_item,
-                    timeout_seconds=self.config.get("timeout", 120),
+                    timeout_seconds=self.config.get("timeout") or 120,
                     max_retries_per_timeout=self.config.get(
                         "max_retries_per_timeout", 2
                     ),
@@ -613,10 +652,10 @@ class EquijoinOperation(BaseOperation, CascadeMixin):
                 executor.submit(
                     self.compare_pair,
                     self.config["comparison_prompt"],
-                    self.config.get("comparison_model", self.default_model),
+                    self.config.get("comparison_model") or self.default_model,
                     left,
                     right,
-                    self.config.get("timeout", 120),
+                    self.config.get("timeout") or 120,
                     self.config.get("max_retries_per_timeout", 2),
                 ): (left, right)
                 for left, right in blocked_pairs

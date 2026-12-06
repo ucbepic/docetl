@@ -27,7 +27,7 @@ dependencies = [
   "boto3>=1.37.27",
   "pandas>=2.3.0",
   "python-multipart>=0.0.20",
-  "litellm>=1.83.0",
+  "litellm>=1.112.0",
   "openai-agents[litellm]>=0.17.5",
   "rank-bm25>=0.2.2",
   "matplotlib>=3.7.0",
@@ -79,6 +79,7 @@ docetl = "docetl.cli:app"
 [project.entry-points."docetl.operation"]
 map = "docetl.operations.map:MapOperation"
 parallel_map = "docetl.operations.map:ParallelMapOperation"
+decide = "docetl.operations.decide:DecideOperation"
 filter = "docetl.operations.filter:FilterOperation"
 unnest = "docetl.operations.unnest:UnnestOperation"
 unnest_columns = "docetl.operations.unnest_columns:UnnestColumnsOperation"

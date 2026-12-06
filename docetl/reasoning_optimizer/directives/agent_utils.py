@@ -1,6 +1,6 @@
 import json
 import os
-from typing import Dict, List, Literal, Optional
+from typing import Callable, Dict, List, Literal, Optional
 
 from litellm import completion, model_cost
 from pydantic import BaseModel, Field
@@ -146,7 +146,7 @@ class AgenticDirectiveRunner:
         self,
         input_data: List[Dict],
         agent_llm: str = "gpt-4.1-mini",
-        validation_func: Optional[callable] = None,
+        validation_func: Optional[Callable] = None,
         enable_operator_docs: bool = False,
     ):
         self.input_data = input_data

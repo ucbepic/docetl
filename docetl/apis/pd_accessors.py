@@ -88,7 +88,11 @@ class SemanticAccessor:
         return runner
 
     def _run_op_direct(
-        self, op_type: str, data: list[dict], config: dict[str, Any], runner=None
+        self,
+        op_type: str,
+        data: list[dict[str, Any]] | dict[str, list[dict[str, Any]]],
+        config: dict[str, Any],
+        runner=None,
     ) -> tuple[list[dict], float]:
         """Execute an operation using the operation class directly (for cases
         that need runner access, like JoinOptimizer)."""
@@ -108,6 +112,7 @@ class SemanticAccessor:
         )
 
         if config["type"] == "equijoin":
+            assert isinstance(data, dict)
             results, cost = op.execute(data["left"], data["right"])
         elif config["type"] == "filter":
             results, cost = op.execute(data, False)
@@ -132,9 +137,9 @@ class SemanticAccessor:
     def map(
         self,
         prompt: str,
-        output: dict[str, Any] = None,
+        output: dict[str, Any] | None = None,
         *,
-        output_schema: dict[str, Any] = None,
+        output_schema: dict[str, Any] | None = None,
         **kwargs,
     ) -> pd.DataFrame:
         if output_schema is not None and output is None:
@@ -180,9 +185,9 @@ class SemanticAccessor:
     def reduce(
         self,
         prompt: str,
-        output: dict[str, Any] = None,
+        output: dict[str, Any] | None = None,
         *,
-        output_schema: dict[str, Any] = None,
+        output_schema: dict[str, Any] | None = None,
         reduce_keys: str | list[str] | None = None,
         **kwargs,
     ) -> pd.DataFrame:
@@ -257,8 +262,8 @@ class SemanticAccessor:
         self,
         *,
         reduce_prompt: str,
-        output: dict[str, Any] = None,
-        output_schema: dict[str, Any] = None,
+        output: dict[str, Any] | None = None,
+        output_schema: dict[str, Any] | None = None,
         fuzzy: bool = False,
         comparison_prompt: str | None = None,
         resolution_prompt: str | None = None,

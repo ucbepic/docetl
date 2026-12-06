@@ -74,38 +74,6 @@ class ParetoFrontier:
         self.root_accuracy: Optional[float] = None
         self.root_cost: Optional[float] = None
 
-    def add_plan(self, node: Node) -> Dict[Node, int]:
-        """
-        Add a new plan (Node) to the frontier and estimate its accuracy.
-
-        Args:
-            node: Node object representing the plan
-
-        Returns:
-            Dict containing estimated accuracy, pareto_value, and other metrics
-        """
-        if node.cost == -1:  # Handle error case
-            return {}
-
-        # Store plan information
-        self.plans.append(node)
-        self.plans_cost[node] = node.cost
-
-        # Estimate accuracy through pairwise comparisons
-        if len(self.plans_accuracy) == 0:
-            # First plan gets baseline accuracy
-            estimated_accuracy = 0.5
-        else:
-            estimated_accuracy = self.estimate_accuracy_via_comparisons(node)
-
-        self.plans_accuracy[node] = estimated_accuracy
-
-        # Update Pareto frontier
-        affected_nodes = self.update_pareto_frontier()
-        if node not in affected_nodes:
-            affected_nodes[node] = 0
-        return affected_nodes
-
     def add_plan_f1(self, node: Node, accuracy: float) -> Tuple[Dict[Node, int], bool]:
         """
         Add a new plan (Node) to the frontier with pre-evaluated accuracy.

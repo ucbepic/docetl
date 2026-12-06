@@ -34,13 +34,16 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          prune-cache: false
           cache-dependency-glob: "uv.lock"
 
       - name: Copy environment file
         run: cp .env.sample .env
 
       - name: Install dependencies
-        run: uv sync --frozen --all-groups --all-extras
+        # Only install extras exercised by this workflow (retrieval/lancedb);
+        # --all-extras pulls ~3.7 GB of unused CUDA/PyTorch/PaddlePaddle wheels.
+        run: uv sync --frozen --all-groups --extra retrieval
 
       - name: Run credential-independent tests
         run: |
@@ -60,7 +63,7 @@ jobs:
           if [ -f tests/test_decision_models.py ]; then
             TESTS+=(tests/test_decision_models.py)
           fi
-          uv run pytest -n auto "${TESTS[@]}"
+          uv run --no-sync pytest -n auto "${TESTS[@]}"
 
       - name: Run live integration tests
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -75,7 +78,7 @@ jobs:
             echo "::error::OPENAI_API_KEY is required for live integration tests on trusted runs."
             exit 1
           fi
-          uv run make tests-basic
+          uv run --no-sync make tests-basic
 
       - name: Explain skipped fork integration tests
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository

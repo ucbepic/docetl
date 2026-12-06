@@ -148,12 +148,14 @@ class DocCompressionDirective(Directive):
         target_ops_configs: List[Dict],
         input_file_path: str,
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
     ):
         """
         Call the LLM to generate the instantiate schema.
         The LLM will output structured data matching DocCompressionInstantiateSchema.
         """
+        if message_history is None:
+            message_history = []
 
         message_history.extend(
             [
@@ -226,7 +228,7 @@ class DocCompressionDirective(Directive):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         global_default_model: str = None,
         **kwargs,
     ):
@@ -235,6 +237,8 @@ class DocCompressionDirective(Directive):
         1. Get agent to generate instantiate schema for all target operations
         2. Apply the transformation using that schema
         """
+        if message_history is None:
+            message_history = []
         assert len(target_ops) >= 1, "This directive requires at least one target op"
         input_file_path = kwargs.get("input_file_path", None)
 

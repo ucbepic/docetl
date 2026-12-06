@@ -266,10 +266,12 @@ The target filter '{op['name']}' fits into this broader pipeline. Consider what 
         target_ops_configs: List[Dict],
         input_file_path: str,
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         pipeline_code: Dict = None,
     ):
         """Use agentic approach to analyze data and generate cascade filters."""
+        if message_history is None:
+            message_history = []
         # Load sample input data
         try:
             with open(input_file_path, "r", encoding="utf-8") as f:
@@ -394,7 +396,7 @@ The target filter '{op['name']}' fits into this broader pipeline. Consider what 
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         global_default_model: str = None,
         **kwargs,
     ):
@@ -403,6 +405,8 @@ The target filter '{op['name']}' fits into this broader pipeline. Consider what 
         1. Use agentic approach to analyze data and generate cascade filters
         2. Apply the transformation by injecting pre-filters
         """
+        if message_history is None:
+            message_history = []
         assert (
             len(target_ops) == 1
         ), "CascadeFiltering directive requires exactly one target operation"

@@ -222,8 +222,10 @@ class TakeHeadTailDirective(Directive):
         self,
         original_op: Dict,
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
     ):
+        if message_history is None:
+            message_history = []
         message_history.extend(
             [
                 {
@@ -305,9 +307,11 @@ class TakeHeadTailDirective(Directive):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         **kwargs,
     ):
+        if message_history is None:
+            message_history = []
         assert (
             len(target_ops) == 1
         ), "TakeHeadTail directive requires exactly one target op"

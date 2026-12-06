@@ -162,7 +162,7 @@ class ChunkHeaderSummaryDirective(Directive):
         self,
         original_op: Dict,
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
     ):
         """
         Use LLM to instantiate this directive by creating chunking configuration.
@@ -175,6 +175,8 @@ class ChunkHeaderSummaryDirective(Directive):
         Returns:
             ChunkHeaderSummaryInstantiateSchema: The structured output from the LLM.
         """
+        if message_history is None:
+            message_history = []
 
         message_history.extend(
             [
@@ -296,13 +298,15 @@ class ChunkHeaderSummaryDirective(Directive):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         global_default_model: str = None,
         **kwargs,
     ):
         """
         Instantiate the directive for a list of operators.
         """
+        if message_history is None:
+            message_history = []
         # Assert that there are exactly two target ops
         assert (
             len(target_ops) == 2

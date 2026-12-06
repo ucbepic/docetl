@@ -244,7 +244,7 @@ class DocumentChunkingDirective(Directive):
         input_file_path,
         original_op: Dict,
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
     ) -> tuple:
         """
         Use LLM to instantiate this directive by creating chunking configuration.
@@ -257,6 +257,8 @@ class DocumentChunkingDirective(Directive):
         Returns:
             DocumentChunkingInstantiateSchema: The structured output from the LLM.
         """
+        if message_history is None:
+            message_history = []
 
         message_history.extend(
             [
@@ -432,13 +434,15 @@ class DocumentChunkingDirective(Directive):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         global_default_model: str = None,
         **kwargs,
     ):
         """
         Instantiate the directive for a list of operators.
         """
+        if message_history is None:
+            message_history = []
         # Assert that there is only one target op
         assert (
             len(target_ops) == 1

@@ -165,7 +165,7 @@ class MapResolveToMapWithCategoriesDirective(Directive):
         map_op: Dict,
         resolve_op: Dict,
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         sample_data: List[Dict] = None,
     ):
         """
@@ -181,6 +181,8 @@ class MapResolveToMapWithCategoriesDirective(Directive):
         Returns:
             MapResolveToMapWithCategoriesInstantiateSchema: The structured output from the LLM.
         """
+        if message_history is None:
+            message_history = []
 
         message_history.extend(
             [
@@ -288,7 +290,7 @@ class MapResolveToMapWithCategoriesDirective(Directive):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         optimize_goal="acc",
         global_default_model: str = None,
         dataset: str = None,
@@ -297,6 +299,8 @@ class MapResolveToMapWithCategoriesDirective(Directive):
         """
         Instantiate the directive for a list of operators.
         """
+        if message_history is None:
+            message_history = []
         # Assert that there are exactly two target ops (map and resolve)
         assert (
             len(target_ops) == 2

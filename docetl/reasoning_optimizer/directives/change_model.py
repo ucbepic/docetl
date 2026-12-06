@@ -181,7 +181,7 @@ class ChangeModelDirective(Directive):
         global_default_model: str,
         original_op: Dict,
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         optimize_goal="acc",
     ):
         """
@@ -195,6 +195,8 @@ class ChangeModelDirective(Directive):
         Returns:
             ChangeModelInstantiateSchema: The structured output from the LLM.
         """
+        if message_history is None:
+            message_history = []
 
         message_history.extend(
             [
@@ -272,7 +274,7 @@ class ChangeModelDirective(Directive):
         operators: List[Dict],
         target_ops: List[str],
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         optimize_goal="acc",
         global_default_model: str = None,
         allowed_model_list: List[str] = None,
@@ -281,6 +283,8 @@ class ChangeModelDirective(Directive):
         """
         Instantiate the directive for a list of operators.
         """
+        if message_history is None:
+            message_history = []
         # Update allowed_model_list if provided
         if allowed_model_list is not None:
             self.allowed_model_list = allowed_model_list

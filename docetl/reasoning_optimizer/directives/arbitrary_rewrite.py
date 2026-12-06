@@ -229,10 +229,12 @@ class ArbitraryRewriteDirective(Directive):
         pipeline_ops: List[Dict],
         input_file_path: str,
         agent_llm: str,
-        message_history: list = [],
+        message_history: list | None = None,
         pipeline_code: Dict = None,
     ):
         """Use agentic approach to analyze pipeline and generate edits."""
+        if message_history is None:
+            message_history = []
         # Load sample input data
         try:
             with open(input_file_path, "r", encoding="utf-8") as f:
@@ -326,13 +328,15 @@ class ArbitraryRewriteDirective(Directive):
         operators: List[Dict],
         target_ops: List[str] = None,
         agent_llm: str = "gpt-4o-mini",
-        message_history: list = [],
+        message_history: list | None = None,
         **kwargs,
     ):
         """
         Main method that orchestrates directive instantiation.
         For ArbitraryRewrite, we analyze the entire pipeline rather than specific target ops.
         """
+        if message_history is None:
+            message_history = []
         input_file_path = kwargs.get("input_file_path", None)
         pipeline_code = kwargs.get("pipeline_code", None)
 

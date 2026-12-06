@@ -118,7 +118,7 @@ def get_openai_response(
     input_data_sample,
     model="o3",
     max_tpm=5000000,
-    message_history=[],
+    message_history: list | None = None,
     curr_plan_output="",
     prev_plan_cost: float = 0.0,
     iteration=1,
@@ -126,6 +126,8 @@ def get_openai_response(
     """
     The first LLM call. Generates a rewrite plan given the rewrite directives.
     """
+    if message_history is None:
+        message_history = []
 
     if iteration == 1:
         user_message = f"""

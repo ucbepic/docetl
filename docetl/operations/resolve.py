@@ -185,7 +185,7 @@ class ResolveOperation(BaseOperation, CascadeMixin):
         model: str,
         item1: dict,
         item2: dict,
-        blocking_keys: list[str] = [],
+        blocking_keys: list[str] | None = None,
         timeout_seconds: int = 120,
         max_retries_per_timeout: int = 2,
     ) -> tuple[bool, float, str]:

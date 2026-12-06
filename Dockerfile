@@ -6,14 +6,28 @@ ENV DOCETL_HOME_DIR="/docetl-data"
 
 WORKDIR /app
 
-# Install third-party runtime dependencies + extras first so source edits reuse this layer
+# Install third-party runtime dependencies + extras first so source edits reuse
+# this layer. Use CPU-only PyTorch wheels by default (python:3.11-slim has no
+# CUDA runtime), avoiding ~3.7 GB of NVIDIA CUDA 12 wheels (~7 GB unpacked).
+# Pass --build-arg TORCH_INDEX_URL="" to install CUDA PyTorch from uv.lock.
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project --no-dev --all-extras
+RUN uv venv && \
+    if [ -n "$TORCH_INDEX_URL" ]; then \
+      uv export --frozen --no-dev --all-extras --no-emit-project --no-hashes --no-annotate --quiet > /tmp/req.txt && \
+      grep -Ev '^(nvidia-|triton==|torch==|torchvision==)' /tmp/req.txt > /tmp/req-rest.txt && \
+      grep -E '^(torch|torchvision)==' /tmp/req.txt > /tmp/req-torch.txt && \
+      uv pip install --python .venv/bin/python --no-deps -r /tmp/req-rest.txt && \
+      uv pip install --python .venv/bin/python --no-deps --index-url "$TORCH_INDEX_URL" -r /tmp/req-torch.txt && \
+      rm -f /tmp/req*.txt; \
+    else \
+      uv sync --frozen --no-install-project --no-dev --all-extras; \
+    fi
 
 COPY docetl/ ./docetl/
 COPY server/ ./server/
 RUN touch README.md && \
-    uv sync --frozen --no-dev --all-extras
+    uv pip install --python .venv/bin/python --no-deps -e .
 
 # Build stage for Node.js dependencies
 FROM node:20-alpine AS node-builder

@@ -18,12 +18,6 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - name: Remove unnecessary files
-      run: |
-        sudo rm -rf /usr/share/dotnet &
-        sudo rm -rf "$AGENT_TOOLSDIRECTORY" &
-        wait
-
     - uses: actions/checkout@v4
 
     - name: Remove .env copy from Dockerfile
@@ -42,6 +36,8 @@ jobs:
       with:
         context: .
         load: true
+        provenance: false
+        sbom: false
         tags: docetl:latest
         cache-from: type=gha
         cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}

@@ -1,58 +1,113 @@
 from . import dataset
-from .base_schemas import *
-
-# ruff: noqa: F403
+from .base_schemas import (
+    ParsingTool,
+    PipelineOutput,
+    PipelineSpec,
+    PipelineStep,
+)
 from .operations import (
+    add_uuid,
     cluster,
     code_operations,
     equijoin,
     extract,
     filter,
     gather,
+    link_resolve,
     map,
+    rank,
     reduce,
     resolve,
     sample,
+    scan,
     split,
+    topk,
     unnest,
     unnest_columns,
+    web_fetch,
     web_search,
 )
 
-MapOp = map.MapOperation.schema
-ResolveOp = resolve.ResolveOperation.schema
-ReduceOp = reduce.ReduceOperation.schema
-ParallelMapOp = map.ParallelMapOperation.schema
-FilterOp = filter.FilterOperation.schema
-EquijoinOp = equijoin.EquijoinOperation.schema
-SplitOp = split.SplitOperation.schema
-GatherOp = gather.GatherOperation.schema
-UnnestOp = unnest.UnnestOperation.schema
-UnnestColumnsOp = unnest_columns.UnnestColumnsOperation.schema
+AddUuidOp = add_uuid.AddUuidOperation.schema
 ClusterOp = cluster.ClusterOperation.schema
-SampleOp = sample.SampleOperation.schema
+CodeFilterOp = code_operations.CodeFilterOperation.schema
 CodeMapOp = code_operations.CodeMapOperation.schema
 CodeReduceOp = code_operations.CodeReduceOperation.schema
-CodeFilterOp = code_operations.CodeFilterOperation.schema
+EquijoinOp = equijoin.EquijoinOperation.schema
 ExtractOp = extract.ExtractOperation.schema
+FilterOp = filter.FilterOperation.schema
+GatherOp = gather.GatherOperation.schema
+LinkResolveOp = link_resolve.LinkResolveOperation.schema
+MapOp = map.MapOperation.schema
+ParallelMapOp = map.ParallelMapOperation.schema
+RankOp = rank.RankOperation.schema
+ReduceOp = reduce.ReduceOperation.schema
+ResolveOp = resolve.ResolveOperation.schema
+SampleOp = sample.SampleOperation.schema
+ScanOp = scan.ScanOperation.schema
+SplitOp = split.SplitOperation.schema
+TopKOp = topk.TopKOperation.schema
+UnnestColumnsOp = unnest_columns.UnnestColumnsOperation.schema
+UnnestOp = unnest.UnnestOperation.schema
+WebFetchOp = web_fetch.WebFetchOperation.schema
 WebSearchOp = web_search.WebSearchOperation.schema
 
 OpType = (
-    MapOp
-    | ResolveOp
-    | ReduceOp
-    | ParallelMapOp
-    | FilterOp
-    | EquijoinOp
-    | SplitOp
-    | GatherOp
-    | UnnestOp
-    | UnnestColumnsOp
+    AddUuidOp
+    | ClusterOp
+    | CodeFilterOp
     | CodeMapOp
     | CodeReduceOp
-    | CodeFilterOp
+    | EquijoinOp
     | ExtractOp
+    | FilterOp
+    | GatherOp
+    | LinkResolveOp
+    | MapOp
+    | ParallelMapOp
+    | RankOp
+    | ReduceOp
+    | ResolveOp
+    | SampleOp
+    | ScanOp
+    | SplitOp
+    | TopKOp
+    | UnnestColumnsOp
+    | UnnestOp
+    | WebFetchOp
     | WebSearchOp
 )
 
 Dataset = dataset.DataLoader.schema
+
+__all__ = [
+    "AddUuidOp",
+    "ClusterOp",
+    "CodeFilterOp",
+    "CodeMapOp",
+    "CodeReduceOp",
+    "Dataset",
+    "EquijoinOp",
+    "ExtractOp",
+    "FilterOp",
+    "GatherOp",
+    "LinkResolveOp",
+    "MapOp",
+    "OpType",
+    "ParallelMapOp",
+    "ParsingTool",
+    "PipelineOutput",
+    "PipelineSpec",
+    "PipelineStep",
+    "RankOp",
+    "ReduceOp",
+    "ResolveOp",
+    "SampleOp",
+    "ScanOp",
+    "SplitOp",
+    "TopKOp",
+    "UnnestColumnsOp",
+    "UnnestOp",
+    "WebFetchOp",
+    "WebSearchOp",
+]

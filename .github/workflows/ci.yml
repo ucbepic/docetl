@@ -64,6 +64,7 @@ jobs:
             tests/test_cascade_filter.py
             tests/test_cascade_logprob.py
             tests/test_cascade_pairs.py
+            tests/test_operation_registry.py
           )
           # The decision-model suite is introduced separately in PR #538.
           if [ -f tests/test_decision_models.py ]; then

@@ -32,7 +32,7 @@ class CheckpointStore:
         ):
             return None
 
-        with open(self._config_path, "r") as f:
+        with open(self._config_path, "r", encoding="utf-8") as f:
             saved = json.load(f)
 
         if (
@@ -43,19 +43,19 @@ class CheckpointStore:
 
         path = os.path.join(self.base_dir, step_name, f"{op_name}.json")
         if os.path.exists(path):
-            with open(path, "r") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
         return None
 
     def save(self, step_name: str, op_name: str, data: list[dict]) -> str:
         path = os.path.join(self.base_dir, step_name, f"{op_name}.json")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f)
 
         if os.path.exists(self._config_path):
             try:
-                with open(self._config_path, "r") as f:
+                with open(self._config_path, "r", encoding="utf-8") as f:
                     cfg: dict[str, dict[str, str]] = json.load(f)
             except json.JSONDecodeError:
                 cfg = {}
@@ -65,7 +65,7 @@ class CheckpointStore:
         cfg.setdefault(step_name, {})[op_name] = (
             self.op_hashes[step_name][op_name]
         )
-        with open(self._config_path, "w") as f:
+        with open(self._config_path, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
 
         return path
@@ -83,7 +83,7 @@ class CheckpointStore:
         batch_dir = os.path.join(self.base_dir, f"{op_name}_batches")
         os.makedirs(batch_dir, exist_ok=True)
         path = os.path.join(batch_dir, f"batch_{batch_index}.json")
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f)
         return path
 

@@ -10,7 +10,6 @@ from rich.logging import RichHandler
 import logging
 import yaml
 from datetime import datetime, timedelta
-from enum import Enum
 from server.app.models import (
     OptimizeResult,
     TaskStatus,
@@ -78,7 +77,7 @@ async def run_optimization(task_id: str, yaml_config: str, step_name: str, op_na
 
         # yaml_config is a file path, not YAML content - read and parse the file
         if yaml_config.endswith(".yaml") or yaml_config.endswith(".yml"):
-            with open(yaml_config, "r") as f:
+            with open(yaml_config, "r", encoding="utf-8") as f:
                 config = yaml.safe_load(f)
         else:
             # Fallback: try parsing as YAML string
@@ -242,7 +241,7 @@ async def run_decomposition(task_id: str, yaml_config: str, step_name: str, op_n
             raise ValueError("yaml_config must be a path to a YAML file")
 
         # Get optimizer settings from config
-        with open(yaml_config, "r") as f:
+        with open(yaml_config, "r", encoding="utf-8") as f:
             config = yaml.safe_load(f)
 
         optimizer_model = (
@@ -490,7 +489,7 @@ async def websocket_decompose(websocket: WebSocket, client_id: str):
             raise ValueError("yaml_config must be a path to a YAML file")
 
         # Get optimizer settings from config
-        with open(yaml_config, "r") as f:
+        with open(yaml_config, "r", encoding="utf-8") as f:
             pipeline_config = yaml.safe_load(f)
 
         optimizer_model = (

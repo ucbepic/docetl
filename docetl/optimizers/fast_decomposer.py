@@ -93,7 +93,7 @@ class FastDecomposer:
         # Load the config
         import yaml
 
-        with open(yaml_config_path, "r") as f:
+        with open(yaml_config_path, "r", encoding="utf-8") as f:
             self.config = yaml.safe_load(f)
 
         self.operators = self.config.get("operations", [])
@@ -264,7 +264,7 @@ class FastDecomposer:
             for dataset_name, dataset_config in datasets.items():
                 dataset_path = dataset_config.get("path")
                 if dataset_path and os.path.exists(dataset_path):
-                    with open(dataset_path, "r") as f:
+                    with open(dataset_path, "r", encoding="utf-8") as f:
                         data = json.load(f)
                     return data[: self.sample_size]
             raise FileNotFoundError("No dataset found in config")
@@ -279,7 +279,7 @@ class FastDecomposer:
                     f"No intermediate output found at {output_path}. "
                     "Run the previous operation first."
                 )
-            with open(output_path, "r") as f:
+            with open(output_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             return data[: self.sample_size]
 
@@ -436,12 +436,12 @@ class FastDecomposer:
 
         # Create a minimal config for running these ops
         # Write sample data to a temp file
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8") as f:
             json.dump(sample_data, f)
             temp_input_path = f.name
 
         # Create a temp output file (required by DSLRunner validation)
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8") as f:
             temp_output_path = f.name
 
         try:

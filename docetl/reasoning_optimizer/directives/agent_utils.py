@@ -196,7 +196,7 @@ class AgenticDirectiveRunner:
         doc_file = os.path.join(self.docs_path, f"{operator_name}.md")
         if os.path.exists(doc_file):
             try:
-                with open(doc_file, "r") as f:
+                with open(doc_file, "r", encoding="utf-8") as f:
                     content = f.read()
                 return content
             except Exception as e:
@@ -207,7 +207,7 @@ class AgenticDirectiveRunner:
             doc_file = os.path.join(self.docs_path, f"{alt_name}.md")
             if os.path.exists(doc_file):
                 try:
-                    with open(doc_file, "r") as f:
+                    with open(doc_file, "r", encoding="utf-8") as f:
                         content = f.read()
                     return content
                 except Exception as e:

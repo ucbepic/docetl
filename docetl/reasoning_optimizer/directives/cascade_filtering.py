@@ -272,7 +272,7 @@ The target filter '{op['name']}' fits into this broader pipeline. Consider what 
         """Use agentic approach to analyze data and generate cascade filters."""
         # Load sample input data
         try:
-            with open(input_file_path, "r") as f:
+            with open(input_file_path, "r", encoding="utf-8") as f:
                 input_data = json.load(f)
 
             if not isinstance(input_data, list) or len(input_data) == 0:

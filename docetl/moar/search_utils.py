@@ -18,7 +18,7 @@ from docetl.reasoning_optimizer.directives import (
     get_all_directive_strings,
 )
 from docetl.reasoning_optimizer.load_data import load_input_doc
-from docetl.reasoning_optimizer.op_descriptions import *  # noqa: F403, F405
+from docetl.reasoning_optimizer.op_descriptions import *  # noqa: F403
 from docetl.utils import op_ref_name
 
 # Maximum number of tokens we will allow in the prompt we send to the model.
@@ -99,7 +99,7 @@ def write_pipeline_yaml(config: dict, path) -> None:
     """Write a pipeline config with MOAR's canonical YAML settings."""
     import yaml
 
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         yaml.dump(
             config,
             f,

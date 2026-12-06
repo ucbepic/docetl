@@ -116,7 +116,7 @@ class Directive(BaseModel, ABC):
 
                 # Create temporary input file
                 with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".json", delete=False
+                    mode="w", suffix=".json", delete=False, encoding="utf-8"
                 ) as f:
                     json.dump(sample_data, f, indent=2)
                     temp_file_path = f.name

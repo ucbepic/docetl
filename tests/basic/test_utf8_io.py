@@ -81,3 +81,18 @@ def test_save_output_writes_unicode_as_utf8(tmp_path):
     assert json.loads(json_text) == records
     with csv_path.open(encoding="utf-8", newline="") as file:
         assert list(csv.DictReader(file)) == records
+
+
+def test_checkpoint_store_roundtrips_unicode_utf8(tmp_path):
+    from docetl.checkpoint import CheckpointStore
+
+    store = CheckpointStore(str(tmp_path), {"step1": {"op1": "hash1"}})
+    records = [{"text": UNICODE_TEXT}]
+
+    store.save("step1", "op1", records)
+    assert store.load("step1", "op1") == records
+
+    batch_path = store.flush_batch("op1", 0, records)
+    with open(batch_path, "r", encoding="utf-8") as fh:
+        assert json.load(fh) == records
+

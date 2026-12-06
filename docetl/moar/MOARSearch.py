@@ -19,12 +19,12 @@ from docetl.reasoning_optimizer.directives.change_model_cost import (
     ChangeModelCostDirective,
     create_model_specific_directives,
 )
-from docetl.reasoning_optimizer.op_descriptions import *  # noqa: F403, F405
+from docetl.reasoning_optimizer.op_descriptions import *  # noqa: F403
 from docetl.utils import extract_output_from_json
 
 from .Node import Node
 from .ParetoFrontier import ParetoFrontier
-from .search_utils import *  # noqa: F403, F405
+from .search_utils import *  # noqa: F403
 
 
 class MOARSearch:

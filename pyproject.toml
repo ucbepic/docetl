@@ -163,4 +163,5 @@ show_error_codes = true
 # Ignore F405 (undefined names from star imports) since we intentionally use star imports
 # in several places for convenience
 [tool.ruff.lint]
+extend-select = ["RUF100"]
 ignore = ["F405"]

@@ -1241,7 +1241,7 @@ class Frame:
         config = self._build_config(output_path="output.json")
         out = yaml.dump(config, default_flow_style=False, sort_keys=False)
         if path:
-            with open(path, "w") as f:
+            with open(path, "w", encoding="utf-8") as f:
                 f.write(out)
         return out
 

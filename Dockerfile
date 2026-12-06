@@ -1,23 +1,33 @@
 # Build stage for Python dependencies
 FROM python:3.11-slim AS python-builder
 
-# Install curl and uv for dependency management
-RUN apt-get update && apt-get install -y curl ca-certificates && rm -rf /var/lib/apt/lists/* && \
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-ENV PATH="/root/.local/bin:$PATH"
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 ENV DOCETL_HOME_DIR="/docetl-data"
 
 WORKDIR /app
 
-COPY pyproject.toml ./
+# Install third-party runtime dependencies + extras first so source edits reuse
+# this layer. Use CPU-only PyTorch wheels by default (python:3.11-slim has no
+# CUDA runtime), avoiding ~3.7 GB of NVIDIA CUDA 12 wheels (~7 GB unpacked).
+# Pass --build-arg TORCH_INDEX_URL="" to install CUDA PyTorch from uv.lock.
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+COPY pyproject.toml uv.lock ./
+RUN uv venv && \
+    if [ -n "$TORCH_INDEX_URL" ]; then \
+      uv export --frozen --no-dev --all-extras --no-emit-project --no-hashes --no-annotate --quiet > /tmp/req.txt && \
+      grep -Ev '^(nvidia-|triton==|torch==|torchvision==)' /tmp/req.txt > /tmp/req-rest.txt && \
+      grep -E '^(torch|torchvision)==' /tmp/req.txt > /tmp/req-torch.txt && \
+      uv pip install --python .venv/bin/python --no-deps -r /tmp/req-rest.txt && \
+      uv pip install --python .venv/bin/python --no-deps --index-url "$TORCH_INDEX_URL" -r /tmp/req-torch.txt && \
+      rm -f /tmp/req*.txt; \
+    else \
+      uv sync --frozen --no-install-project --no-dev --all-extras; \
+    fi
+
 COPY docetl/ ./docetl/
 COPY server/ ./server/
-COPY tests/ ./tests/
-RUN touch README.md
-
-# Create venv and sync only runtime + extras (omit dev deps)
-RUN uv venv && \
-    uv sync --all-extras
+RUN touch README.md && \
+    uv pip install --python .venv/bin/python --no-deps -e .
 
 # Build stage for Node.js dependencies
 FROM node:20-alpine AS node-builder
@@ -28,7 +38,7 @@ WORKDIR /app/website
 ENV DOCETL_HOME_DIR="/docetl-data"
 
 COPY website/package*.json ./
-RUN npm install
+RUN npm ci
 COPY website/ ./
 RUN npm run build
 

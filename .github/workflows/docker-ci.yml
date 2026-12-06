@@ -6,29 +6,45 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   docker-build-test:
     runs-on: ubuntu-latest
-    
+
     steps:
-    - name: Remove unnecessary files
-      run: |
-        sudo rm -rf /usr/share/dotnet
-        sudo rm -rf "$AGENT_TOOLSDIRECTORY"
     - uses: actions/checkout@v4
+
     - name: Remove .env copy from Dockerfile
       run: sed -i '/COPY \.env/d' Dockerfile
-      
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+      with:
+        # ubuntu-latest runs Docker 29+ with containerd snapshotter enabled, so
+        # the native docker driver supports type=gha cache without the slow
+        # docker-container OCI tarball export/load + teardown overhead.
+        driver: docker
+
     - name: Build Docker image
-      run: |
-        if ! docker build --build-arg BUILDKIT_INLINE_CACHE=1 -t docetl .; then
-          echo "Docker build failed"
-          exit 1
-        fi
-      
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        load: true
+        provenance: false
+        sbom: false
+        tags: docetl:latest
+        cache-from: type=gha
+        cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
+
     - name: Create Docker volume
       run: docker volume create docetl-data
-      
+
     - name: Test Docker container
       run: |
         # Run the container in detached mode
@@ -41,52 +57,35 @@ jobs:
           -e BACKEND_HOST=0.0.0.0 \
           -e BACKEND_PORT=8000 \
           --name docetl-test \
-          docetl
+          docetl:latest
 
-        # Wait for initial startup
-        echo "Waiting for container to start..."
-        sleep 30
-
+        # Poll container health every 2s for up to 3 minutes
         frontend_healthy=false
-
-        # Check container health for up to 3 minutes
-        for i in {1..6}; do
-          if ! docker ps -q -f name=docetl-test > /dev/null 2>&1; then
+        for i in $(seq 1 90); do
+          if [ -z "$(docker ps -q -f name=^docetl-test$)" ]; then
             echo "Container stopped unexpectedly"
             docker logs docetl-test
             exit 1
           fi
 
-          # Try to curl the frontend
           if curl -s -f http://localhost:3000/playground > /dev/null; then
-            echo "Frontend is responding"
+            echo "Frontend is responding (after $(( (i - 1) * 2 ))s)"
             frontend_healthy=true
             break
           fi
 
-          if [ $i -eq 6 ]; then
-            echo "Container health check failed after 3 minutes"
-            docker logs docetl-test
-            exit 1
-          fi
-
-          echo "Waiting for services to be ready... (attempt $i/6)"
-          sleep 30
+          sleep 2
         done
-        
-        # Explicitly fail if frontend check never succeeded
+
         if [ "$frontend_healthy" = false ]; then
-          echo "Frontend health check failed"
+          echo "Container health check failed after 3 minutes"
           docker logs docetl-test
           exit 1
         fi
-        
-        # If we get here, container is running and healthy
+
         echo "Container is running successfully"
-        
-        # Cleanup
-        docker stop docetl-test
-        docker rm docetl-test
-        
+        docker rm -f docetl-test
+
     - name: Clean up Docker volume
-      run: docker volume rm docetl-data 
+      if: always()
+      run: docker volume rm -f docetl-data

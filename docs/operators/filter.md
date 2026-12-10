@@ -182,12 +182,37 @@ A `cascade` block runs a cheap proxy model on all items first and only escalates
 | `delta` | Failure probability; guarantee holds w.p. `1 - delta` | `0.05` |
 | `label_budget` | Max oracle calls spent learning the threshold | `400` |
 
-`proxy_model` can be a chat model (scored by logprobs) or an embedding model
+`proxy_model` can be a chat model (scored by logprobs), an embedding model
 like `text-embedding-3-small` (a logistic head is fitted on an oracle-labeled
-slice of the budget — far cheaper per item for high-volume topical filters).
+slice of the budget — far cheaper per item for high-volume topical filters), or
+a decision model like `typesafe/jev-latest` (scored directly via calibrated
+`noul` probabilities).
 
 See [Model Cascades with BARGAIN](../optimization/cascades.md) for full details,
 guarantee explanations, and examples.
+
+### Decision Models (direct execution)
+
+Setting `model` to a decision model (such as `typesafe/jev-latest`, or a
+dual-mode model like `openai/gpt-6-luna` / a gateway alias with
+`decision_model: true`) dispatches the filter directly to
+`litellm.systemone()` as a `noul` question instead of a chat completion:
+
+```yaml
+- name: billing_only
+  type: filter
+  model: typesafe/jev-latest
+  prompt: "Is this ticket about billing? {{ input.text }}"
+  output: { schema: { keep: "bool" } }
+  decision_threshold: 0.5          # optional, default 0.5
+  decision_instructions: "Is this ticket about billing?"  # optional
+```
+
+Decision-model filters do not support generative-only options (`gleaning`,
+`agent`, `validate`, `pdf_url_key`, `retriever`, `enable_observability`,
+`batch_prompt`, `calibrate`, or `_short_explanation` in `output.schema`). For
+multi-question classification or calibrated probability outputs, use the
+[Decide](decide.md) operator.
 
 ### Limiting filtered outputs
 

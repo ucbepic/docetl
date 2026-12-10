@@ -15,6 +15,7 @@ from litellm import (
     ModelResponse,
     RateLimitError,
     ServiceUnavailableError,
+    Timeout,
     completion,
     embedding,
 )
@@ -69,9 +70,125 @@ def is_deepseek_r1(model: str) -> bool:
     return "deepseek-r1" in model or "deepseek-reasoner" in model
 
 
+try:
+    from litellm import systemone
+except ImportError:  # pragma: no cover - older litellm (<1.112.0)
+    systemone = None
+
+
+def _get_litellm_systemone() -> Any:
+    """Return ``litellm.systemone`` or raise an informative ``ImportError``
+    when running against an older LiteLLM release."""
+    if systemone is None:
+        raise ImportError(
+            "Decision model support requires litellm>=1.112.0 (with "
+            "`litellm.systemone`). Upgrade litellm to use decision models."
+        )
+    return systemone
+
+
 def is_snowflake(model: str) -> bool:
     model = model.lower()
     return "snowflake" in model
+
+
+_GATEWAY_PREFIX = "litellm_proxy/"
+
+# Transient decision-call failures are retried this many times (rate limits
+# with exponential backoff) before the error is surfaced.
+_DECISION_MAX_RETRIES = 4
+
+_DECISION_MODEL_PREFIXES = (
+    "typesafe/",
+    "laya/",
+    "bespoke/",
+    "strands_decider/",
+    "nace/",
+)
+
+
+def is_decision_model(model: str | None) -> bool:
+    """Whether *model* names a decision/System One model (e.g. TypeSafe Jev,
+    Cloudflare Clef, Laya, Bespoke Nimble, Gemini Decision 1).
+
+    Checks LiteLLM's model registry (``mode in ("evaluation", "decisions",
+    "decision")``) and falls back to known decision-only provider prefixes,
+    including behind a ``litellm_proxy/`` gateway prefix.
+    Custom gateway aliases whose mode is unknown to LiteLLM (e.g.
+    ``litellm_proxy/decision/jev``) cannot be detected by name; they opt in
+    explicitly via ``decision_model: true`` on the operation (see
+    :func:`uses_decision_model`), ``proxy_mode="decision"`` on
+    ``CascadeConfig``, or by using the dedicated ``decide`` operation.
+    """
+    if not model:
+        return False
+    lower = model.lower()
+    if lower.startswith(_DECISION_MODEL_PREFIXES):
+        return True
+    if lower.startswith(_GATEWAY_PREFIX) and lower[len(_GATEWAY_PREFIX) :].startswith(
+        _DECISION_MODEL_PREFIXES
+    ):
+        return True
+    try:
+        import litellm
+
+        info = litellm.get_model_info(model)
+        if info.get("mode") in ("evaluation", "decisions", "decision"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def uses_decision_model(config: dict[str, Any] | None, model: str | None) -> bool:
+    """Whether an operation should call *model* through the decision API.
+
+    An explicit ``decision_model: true/false`` in the operation config wins
+    (needed for gateway aliases LiteLLM cannot classify); otherwise fall back
+    to :func:`is_decision_model` name-based detection.
+    """
+    flag = (config or {}).get("decision_model")
+    if flag is not None:
+        return bool(flag)
+    return is_decision_model(model)
+
+
+DEFAULT_DECISION_NOUL_INSTRUCTIONS = (
+    "Answer yes if the statement or question in the state is true."
+)
+
+
+def decision_noul_options(config: dict[str, Any] | None) -> tuple[str, float]:
+    """Resolve ``(decision_instructions, decision_threshold)`` for an operation.
+
+    Both options are declared ``| None``, so an explicit ``null`` in the config
+    must fall back to the default exactly like an absent key.
+    """
+    config = config or {}
+    instructions = (
+        config.get("decision_instructions") or DEFAULT_DECISION_NOUL_INSTRUCTIONS
+    )
+    threshold = config.get("decision_threshold")
+    return instructions, 0.5 if threshold is None else float(threshold)
+
+
+def endpoint_kwargs(
+    model: str | None, options: dict[str, Any], default: str | None
+) -> dict[str, str]:
+    """Select one endpoint argument, preserving an explicit LiteLLM alias."""
+    for key in ("api_base", "base_url"):
+        if options.get(key):
+            return {key: options[key]}
+    base = default
+    if not base and model and model.lower().startswith(_GATEWAY_PREFIX):
+        base = os.environ.get("LITELLM_PROXY_API_BASE")
+    return {"api_base": base} if base else {}
+
+
+def _request_kwargs(options: dict[str, Any], endpoint: dict[str, str]) -> dict[str, Any]:
+    return {
+        k: v for k, v in options.items() if k not in ("api_base", "base_url")
+    } | endpoint
 
 
 class APIWrapper(object):
@@ -136,7 +253,7 @@ class APIWrapper(object):
             model_names.append(name)
 
         # Build fallbacks list: operation model falls back to all fallback models
-        router_kwargs = {"model_list": model_list}
+        router_kwargs: dict[str, Any] = {"model_list": model_list}
         if len(model_names) > 1:
             # fallbacks should be a list of dicts: [{"model1": ["fallback1", "fallback2"]}]
             router_kwargs["fallbacks"] = [{operation_model: model_names[1:]}]
@@ -149,18 +266,26 @@ class APIWrapper(object):
         """Extract token usage from a LiteLLM response and accumulate on the runner."""
         if response and hasattr(response, "usage") and response.usage:
             usage = response.usage
-            prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
-            completion_tokens = getattr(usage, "completion_tokens", 0) or 0
+            prompt_tokens = (
+                getattr(usage, "prompt_tokens", None)
+                or getattr(usage, "input_tokens", 0)
+                or 0
+            )
+            completion_tokens = (
+                getattr(usage, "completion_tokens", None)
+                or getattr(usage, "output_tokens", 0)
+                or 0
+            )
             self.runner.total_token_usage[model]["prompt_tokens"] += prompt_tokens
             self.runner.total_token_usage[model][
                 "completion_tokens"
             ] += completion_tokens
 
             # Track cached/cache-creation tokens if available
-            cached = 0
+            cached = getattr(usage, "cached_tokens", 0) or 0
             details = getattr(usage, "prompt_tokens_details", None)
             if details:
-                cached = getattr(details, "cached_tokens", 0) or 0
+                cached = max(cached, getattr(details, "cached_tokens", 0) or 0)
             # Anthropic reports cache reads separately
             cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
             cached = max(cached, cache_read)
@@ -169,7 +294,11 @@ class APIWrapper(object):
                     self.runner.total_token_usage[model].get("cached_tokens", 0)
                     + cached
                 )
-            cache_creation = getattr(usage, "cache_creation_input_tokens", 0) or 0
+            cache_creation = (
+                getattr(usage, "cache_creation_input_tokens", None)
+                or getattr(usage, "cache_write_tokens", 0)
+                or 0
+            )
             if cache_creation:
                 self.runner.total_token_usage[model]["cache_creation_tokens"] = (
                     self.runner.total_token_usage[model].get("cache_creation_tokens", 0)
@@ -184,9 +313,16 @@ class APIWrapper(object):
         op_config: dict[str, Any] | None = None,
         default_temperature: float | None = None,
         include_snowflake_tools: bool = True,
+        endpoint: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Return a fresh copy of LiteLLM completion kwargs normalized for ``model``."""
-        prepared = dict(litellm_completion_kwargs or {})
+        options = litellm_completion_kwargs or {}
+        resolved_endpoint = (
+            endpoint
+            if endpoint is not None
+            else endpoint_kwargs(model, options, self.default_lm_api_base)
+        )
+        prepared = _request_kwargs(options, resolved_endpoint)
         if default_temperature is not None:
             prepared.setdefault("temperature", default_temperature)
         if op_config:
@@ -195,8 +331,6 @@ class APIWrapper(object):
                 prepared["n"] = output_cfg["n"]
         if include_snowflake_tools and is_snowflake(model):
             prepared["allowed_openai_params"] = ["tools", "tool_choice"]
-        if self.default_lm_api_base:
-            prepared.setdefault("api_base", self.default_lm_api_base)
         if "gpt-5" in model:
             prepared.pop("temperature", None)
         return prepared
@@ -313,6 +447,7 @@ class APIWrapper(object):
         op_config: dict[str, Any] | None = None,
         agent_config: Any | None = None,
         parallel_session_id: str | None = None,
+        endpoint: dict[str, str] | None = None,
     ) -> LLMResult:
         """
         Cached version of the call_llm function.
@@ -359,6 +494,14 @@ class APIWrapper(object):
             and self.runner.config.get("from_docwrangler", False)
         ):
             model = "azure/" + model
+
+        original_kwargs = dict(litellm_completion_kwargs or {})
+        resolved_endpoint = (
+            endpoint
+            if endpoint is not None
+            else endpoint_kwargs(model, original_kwargs, self.default_lm_api_base)
+        )
+        litellm_completion_kwargs = _request_kwargs(original_kwargs, resolved_endpoint)
 
         total_cost = 0.0
         validated = False
@@ -437,7 +580,7 @@ class APIWrapper(object):
 
                         gleaning_model = gleaning_config.get("model", model)
                         validator_kwargs = self._prepare_completion_kwargs(
-                            gleaning_model, litellm_completion_kwargs
+                            gleaning_model, original_kwargs
                         )
 
                         should_refine_params = {
@@ -450,6 +593,7 @@ class APIWrapper(object):
                         }
                         if "gemini" not in gleaning_model:
                             should_refine_params["additionalProperties"] = False
+
 
                         if self.router and self.fallback_models_config:
                             completion_fn = self._get_router_with_operation_model(
@@ -665,6 +809,9 @@ class APIWrapper(object):
         if agent_config is not None and not getattr(agent_config, "cache", False):
             bypass_cache = True
 
+        endpoint = endpoint_kwargs(
+            model, litellm_completion_kwargs, self.default_lm_api_base
+        )
         key = cache_key(
             model,
             op_type,
@@ -673,6 +820,7 @@ class APIWrapper(object):
             scratchpad,
             self.runner.config.get("system_prompt", {}),
             op_config,
+            api_base=endpoint.get("api_base") or endpoint.get("base_url"),
         )
 
         # Own research identity outside validation and timeout/connection retries.
@@ -700,6 +848,7 @@ class APIWrapper(object):
                     op_config=op_config,
                     agent_config=agent_config,
                     parallel_session_id=parallel_session_id,
+                    endpoint=endpoint,
                 )
                 # Log input and output if verbose
                 if verbose:
@@ -1142,6 +1291,249 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
         self._track_token_usage(model, response)
         label, prob = self._parse_logprob_response(response, token_to_label)
         return label, prob, cost
+
+    def call_decision_model(
+        self,
+        model: str,
+        state: Any,
+        questions: dict[str, dict[str, Any]],
+        *,
+        timeout_seconds: int = 120,
+        bypass_cache: bool = False,
+        extra_kwargs: dict[str, Any] | None = None,
+    ) -> "tuple[dict[str, dict[str, Any]], float]":
+        """Call a decision / System One model via ``litellm.systemone``.
+
+        Handles DocETL disk caching, rate limiting, cancellation, token usage
+        tracking, and cost accounting. Returns ``(answers_by_key, cost)`` where
+        each entry in ``answers_by_key`` is a plain dict normalized from the
+        LiteLLM ``DecisionsResponse`` answer object.
+        """
+        # Rows can carry values JSON cannot encode (datetime, numpy scalars,
+        # sets, ...). Normalize once so the request body matches what the
+        # cache key and token estimate below are computed from.
+        state = json.loads(json.dumps(state, default=str))
+
+        options = extra_kwargs or {}
+        call_kwargs = _request_kwargs(
+            options, endpoint_kwargs(model, options, self.default_lm_api_base)
+        )
+        # Allow callers to override timeout in extra_kwargs without colliding
+        # with the explicit timeout= argument, and keep timeout out of the cache key.
+        override_timeout = call_kwargs.pop("timeout", None)
+        effective_timeout = (
+            override_timeout if override_timeout is not None else timeout_seconds
+        )
+
+        cache_material = {
+            "v": 1,
+            "model": model,
+            "state": state,
+            "questions": questions,
+            "extra_kwargs": {
+                k: v for k, v in call_kwargs.items() if k not in ("api_key",)
+            },
+        }
+        key = (
+            "decision:"
+            + hashlib.sha256(
+                json.dumps(cache_material, sort_keys=True, default=str).encode()
+            ).hexdigest()
+        )
+
+        if not bypass_cache:
+            with cache as c:
+                cached = c.get(key)
+            if cached is not None:
+                # A cache hit made no API call, so it costs nothing (matches
+                # call_llm).
+                return cached[0], 0.0
+
+        systemone_fn = _get_litellm_systemone()
+        approx_num_tokens = max(
+            1,
+            approx_count_tokens(
+                [
+                    {
+                        "content": json.dumps(
+                            {"state": state, "questions": questions}, default=str
+                        )
+                    }
+                ]
+            ),
+        )
+        attempt = 0
+        while True:
+            self.runner.blocking_acquire("llm_call", weight=1)
+            self.runner.blocking_acquire("llm_tokens", weight=approx_num_tokens)
+            if self.runner.is_cancelled:
+                raise asyncio.CancelledError("Operation was cancelled")
+
+            try:
+                response = systemone_fn(
+                    model=model,
+                    state=state,
+                    questions=questions,
+                    timeout=effective_timeout,
+                    **call_kwargs,
+                )
+                break
+            except (
+                RateLimitError,
+                Timeout,
+                APIConnectionError,
+                ServiceUnavailableError,
+            ) as e:
+                # Transient: retry a bounded number of times (as call_llm
+                # does) instead of failing the whole operation on one 429.
+                if attempt >= _DECISION_MAX_RETRIES:
+                    _raise_with_provider_hint(model, e)
+                    raise
+                if isinstance(e, RateLimitError):
+                    sleep_time = min(4 * (2**attempt), 120)
+                else:
+                    sleep_time = 1
+                console = getattr(self.runner, "console", None)
+                if console is not None:
+                    console.log(
+                        f"[yellow]Decision call to {model} failed with "
+                        f"{type(e).__name__}; retrying in {sleep_time}s "
+                        f"(attempt {attempt + 1}/{_DECISION_MAX_RETRIES})...[/yellow]"
+                    )
+                time.sleep(sleep_time)
+                attempt += 1
+            except Exception as e:
+                _raise_with_provider_hint(model, e)
+                raise
+
+        cost = 0.0
+        hidden_params = getattr(response, "_hidden_params", None)
+        if (
+            isinstance(hidden_params, dict)
+            and hidden_params.get("response_cost") is not None
+        ):
+            cost = float(hidden_params["response_cost"])
+        else:
+            resp_model = (
+                response.get("model")
+                if isinstance(response, dict)
+                else getattr(response, "model", None)
+            )
+            from litellm import completion_cost as litellm_completion_cost
+
+            for candidate_model in (model, resp_model):
+                if not candidate_model:
+                    continue
+                try:
+                    cost = float(
+                        litellm_completion_cost(
+                            completion_response=response, model=candidate_model
+                        )
+                    )
+                    if cost > 0:
+                        break
+                except Exception:
+                    continue
+            if cost == 0.0:
+                try:
+                    cost = float(completion_cost(response))
+                except Exception:
+                    cost = 0.0
+
+        self._track_token_usage(model, response)
+
+        raw_answers = (
+            response.get("answers", {})
+            if isinstance(response, dict)
+            else getattr(response, "answers", {}) or {}
+        )
+        answers: dict[str, dict[str, Any]] = {}
+        for q_name, ans in raw_answers.items():
+            if hasattr(ans, "model_dump"):
+                answers[q_name] = ans.model_dump()
+            elif isinstance(ans, dict):
+                answers[q_name] = dict(ans)
+            else:
+                answers[q_name] = dict(vars(ans))
+
+        # Refuse (and never cache) a response that skips a question, so
+        # callers cannot mistake a missing answer for a decision.
+        missing = [q_name for q_name in questions if q_name not in answers]
+        if missing:
+            raise ValueError(
+                f"Decision model {model!r} returned no answer for question(s) "
+                f"{missing!r}; got answers for {sorted(answers)!r}"
+            )
+        # Likewise for an answer of the wrong type (e.g. a ``choice`` answer
+        # to a ``noul`` question): caching it would make every re-run fail on
+        # the same entry until the cache is bypassed.
+        for q_name, q in questions.items():
+            q_type = q.get("type")
+            if not q_type:
+                continue
+            val = answers[q_name].get(q_type)
+            if val is None:
+                raise ValueError(
+                    f"Decision model {model!r} returned no {q_type!r} answer "
+                    f"for question {q_name!r}; got {answers[q_name]!r}"
+                )
+            if q_type in ("noul", "score"):
+                if isinstance(val, bool):
+                    raise ValueError(
+                        f"Decision model {model!r} returned invalid {q_type!r} "
+                        f"value {val!r} for question {q_name!r}"
+                    )
+                try:
+                    num = float(val)
+                except (TypeError, ValueError) as e:
+                    raise ValueError(
+                        f"Decision model {model!r} returned non-numeric {q_type!r} "
+                        f"value {val!r} for question {q_name!r}"
+                    ) from e
+                if not math.isfinite(num):
+                    raise ValueError(
+                        f"Decision model {model!r} returned non-finite {q_type!r} "
+                        f"value {val!r} for question {q_name!r}"
+                    )
+
+        result = (answers, cost)
+        if not bypass_cache:
+            with cache as c:
+                c.set(key, result)
+        return result
+
+    def classify_with_decision_model_with_cost(
+        self,
+        model: str,
+        state: Any,
+        *,
+        instructions: str = DEFAULT_DECISION_NOUL_INSTRUCTIONS,
+        positive_label: Any = True,
+        negative_label: Any = False,
+        threshold: float = 0.5,
+        timeout_seconds: int = 120,
+        bypass_cache: bool = False,
+        extra_kwargs: dict[str, Any] | None = None,
+    ) -> "tuple[Any, float, float]":
+        """Binary decision helper returning ``(label, p_pos, cost)`` via a
+        single ``noul`` question on a decision model."""
+        answers, cost = self.call_decision_model(
+            model,
+            state,
+            {"decision": {"type": "noul", "instructions": instructions}},
+            timeout_seconds=timeout_seconds,
+            bypass_cache=bypass_cache,
+            extra_kwargs=extra_kwargs,
+        )
+        ans = answers.get("decision", {})
+        if "noul" not in ans:
+            raise ValueError(
+                f"Decision model {model!r} did not return a 'noul' probability; "
+                f"got {ans!r}"
+            )
+        p_pos = float(ans["noul"])
+        label = positive_label if p_pos >= threshold else negative_label
+        return label, p_pos, cost
 
     @staticmethod
     def _parse_logprob_response(

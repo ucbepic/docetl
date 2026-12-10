@@ -19,6 +19,10 @@ from docetl.operations.utils import (
     rich_as_completed,
     strict_render,
 )
+from docetl.operations.utils.api import (
+    decision_noul_options,
+    uses_decision_model,
+)
 from docetl.operations.utils.blocking import RuntimeBlockingOptimizer
 from docetl.operations.utils.cascade_runner import CascadeConfig, CascadeMixin
 from docetl.utils import (
@@ -47,6 +51,9 @@ class ResolveOperation(BaseOperation, CascadeMixin):
         resolution_model: str | None = None
         comparison_model: str | None = None
         cascade: Optional[CascadeConfig] = None
+        decision_model: bool | None = None
+        decision_instructions: str | None = None
+        decision_threshold: float | None = Field(None, ge=0.0, le=1.0)
         blocking_keys: list[str] | None = None
         blocking_threshold: float | None = Field(None, ge=0, le=1)
         blocking_target_recall: float | None = Field(None, ge=0, le=1)
@@ -59,6 +66,16 @@ class ResolveOperation(BaseOperation, CascadeMixin):
         timeout: int | None = Field(None, gt=0)
         litellm_completion_kwargs: dict[str, Any] = Field(default_factory=dict)
         enable_observability: bool = False
+
+        @model_validator(mode="after")
+        def validate_decision_model_constraints(self) -> Any:
+            if uses_decision_model(
+                {"decision_model": self.decision_model}, self.comparison_model
+            ) and self.gleaning is not None:
+                raise ValueError(
+                    "Decision models do not support 'gleaning' on resolve."
+                )
+            return self
 
         @field_validator("comparison_prompt")
         def validate_comparison_prompt(cls, v):
@@ -211,6 +228,28 @@ class ResolveOperation(BaseOperation, CascadeMixin):
                 return True, 0, ""
 
         prompt = strict_render(comparison_prompt, {"input1": item1, "input2": item2})
+        if uses_decision_model(self.config, model):
+            if self.config.get("gleaning") is not None:
+                raise ValueError(
+                    "Decision models do not support 'gleaning' on resolve."
+                )
+            decision_instructions, decision_threshold = decision_noul_options(
+                self.config
+            )
+            is_match, _prob, cost = (
+                self.runner.api.classify_with_decision_model_with_cost(
+                    model,
+                    prompt,
+                    instructions=decision_instructions,
+                    positive_label=True,
+                    negative_label=False,
+                    threshold=decision_threshold,
+                    timeout_seconds=timeout_seconds,
+                    bypass_cache=self.config.get("bypass_cache", self.bypass_cache),
+                    extra_kwargs=self.config.get("litellm_completion_kwargs", {}),
+                )
+            )
+            return bool(is_match), cost, prompt
         response = self.runner.api.call_llm(
             model,
             "compare",
@@ -244,7 +283,7 @@ class ResolveOperation(BaseOperation, CascadeMixin):
             return [], 0.0
 
         comparison_prompt = self.config["comparison_prompt"]
-        oracle_model = self.config.get("comparison_model", self.default_model)
+        oracle_model = self.config.get("comparison_model") or self.default_model
         bkeys = blocking_keys or []
 
         def render_messages(pair: tuple) -> list[dict[str, str]]:
@@ -264,7 +303,7 @@ class ResolveOperation(BaseOperation, CascadeMixin):
                 item1,
                 item2,
                 bkeys,
-                timeout_seconds=self.config.get("timeout", 120),
+                timeout_seconds=self.config.get("timeout") or 120,
                 max_retries_per_timeout=self.config.get("max_retries_per_timeout", 2),
             )
             return bool(is_match), cost
@@ -365,11 +404,11 @@ class ResolveOperation(BaseOperation, CascadeMixin):
             def compare_fn_for_optimization(item1, item2):
                 return self.compare_pair(
                     self.config["comparison_prompt"],
-                    self.config.get("comparison_model", self.default_model),
+                    self.config.get("comparison_model") or self.default_model,
                     item1,
                     item2,
                     blocking_keys=[],  # Don't use key-based shortcut during optimization
-                    timeout_seconds=self.config.get("timeout", 120),
+                    timeout_seconds=self.config.get("timeout") or 120,
                     max_retries_per_timeout=self.config.get(
                         "max_retries_per_timeout", 2
                     ),
@@ -663,11 +702,11 @@ class ResolveOperation(BaseOperation, CascadeMixin):
                     executor.submit(
                         self.compare_pair,
                         self.config["comparison_prompt"],
-                        self.config.get("comparison_model", self.default_model),
+                        self.config.get("comparison_model") or self.default_model,
                         input_data[pair[0]],
                         input_data[pair[1]],
                         blocking_keys,
-                        timeout_seconds=self.config.get("timeout", 120),
+                        timeout_seconds=self.config.get("timeout") or 120,
                         max_retries_per_timeout=self.config.get(
                             "max_retries_per_timeout", 2
                         ),

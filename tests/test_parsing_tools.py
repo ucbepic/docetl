@@ -137,6 +137,38 @@ def test_xlsx_to_string_doc_per_sheet(temp_xlsx_file):
     assert "City: New York" in result[0]
 
 
+def test_xlsx_to_string_reads_formula_values(tmp_path):
+    import re
+    import zipfile
+
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Item", "Qty", "Price", "Total"])
+    ws.append(["Pen", 3, 2, "=B2*C2"])
+    source = tmp_path / "source.xlsx"
+    wb.save(source)
+    # openpyxl writes no cached results; add the one a spreadsheet app saves
+    path = tmp_path / "saved.xlsx"
+    with zipfile.ZipFile(source) as zin, zipfile.ZipFile(path, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "xl/worksheets/sheet1.xml":
+                data = re.sub(
+                    rb"<f>B2\*C2</f>(<v></v>|<v ?/>)?", b"<f>B2*C2</f><v>6</v>", data
+                )
+                assert b"<v>6</v>" in data
+            zout.writestr(info, data)
+
+    for orientation in ("col", "row"):
+        result = parsing_tools.xlsx_to_string.__wrapped__(
+            str(path), orientation=orientation
+        )
+        assert "Total: 6" in result[0]
+        assert "B2*C2" not in result[0]
+
+
 def test_txt_to_string(temp_txt_file):
     result = parsing_tools.txt_to_string.__wrapped__(temp_txt_file)
 

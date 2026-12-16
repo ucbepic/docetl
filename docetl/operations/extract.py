@@ -119,22 +119,23 @@ class ExtractOperation(BaseOperation):
             status=self.status,
         )
 
-    def _reformat_text_with_line_numbers(self, text: str, line_width: int = 80) -> str:
+    def _wrap_text(
+        self, text: str, line_width: int = 80
+    ) -> tuple[list[str], set[int]]:
         """
-        Reformats text into lines of specified width and adds line numbers as prefixes.
+        Wraps text into lines of at most the specified width.
 
         Args:
-            text (str): The original text to reformat.
+            text (str): The original text to wrap.
             line_width (int): The maximum width for each line. Defaults to 80.
 
         Returns:
-            str: The reformatted text with line numbers.
+            tuple[list[str], set[int]]: The lines, and the 0-based indices of
+            the lines that continue a word cut at the end of the previous line.
         """
-        if not text:
-            return ""
-
         words = text.split()
         lines = []
+        word_continuations = set()
         current_line = []
         current_length = 0
 
@@ -152,6 +153,8 @@ class ExtractOperation(BaseOperation):
                     # Split the word into chunks of line_width or less
                     for i in range(0, len(word), line_width):
                         chunk = word[i : i + line_width]
+                        if i > 0:
+                            word_continuations.add(len(lines))
                         lines.append(chunk)
                 else:
                     current_line.append(word)
@@ -167,6 +170,24 @@ class ExtractOperation(BaseOperation):
         # Add any remaining words in the current line
         if current_line:
             lines.append(" ".join(current_line))
+
+        return lines, word_continuations
+
+    def _reformat_text_with_line_numbers(self, text: str, line_width: int = 80) -> str:
+        """
+        Reformats text into lines of specified width and adds line numbers as prefixes.
+
+        Args:
+            text (str): The original text to reformat.
+            line_width (int): The maximum width for each line. Defaults to 80.
+
+        Returns:
+            str: The reformatted text with line numbers.
+        """
+        if not text:
+            return ""
+
+        lines, _ = self._wrap_text(text, line_width)
 
         # Add line numbers
         numbered_lines = [f"{i+1:4d}: {line}" for i, line in enumerate(lines)]
@@ -203,6 +224,7 @@ class ExtractOperation(BaseOperation):
 
         # Reformat the text with line numbers
         formatted_text = self._reformat_text_with_line_numbers(text_content)
+        _, word_continuations = self._wrap_text(text_content)
 
         # Render the prompt
         # Retrieval context
@@ -304,6 +326,10 @@ Do not include explanatory text in your response, only the JSON object.
                 # Extract the actual text from the specified lines without line numbers
                 extracted_content = []
                 for i in range(start_line - 1, end_line):
+                    # Lines were wrapped between words: put the space back,
+                    # unless the line continues a long word cut in two.
+                    if extracted_content and i not in word_continuations:
+                        extracted_content.append(" ")
                     line = lines[i]
                     # Remove the line number prefix (e.g., "123: ")
                     if ": " in line:

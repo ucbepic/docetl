@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from docetl.operations.equijoin import EquijoinOperation
 from docetl.operations.extract import ExtractOperation
 from docetl.operations.link_resolve import LinkResolveOperation
+from docetl.operations.resolve import ResolveOperation
 
 
 def test_link_resolve_noop_when_all_links_canonical():
@@ -102,3 +103,48 @@ def test_extract_line_ranges_keep_spaces_between_wrapped_lines():
     out, _ = op.execute([{"text": text}])
 
     assert out[0]["text_extracted_ex"] == text
+
+
+def test_resolve_compares_every_pair_when_a_batch_is_refilled(runner, monkeypatch):
+    """After a merge, pairs whose item is no longer a cluster root are skipped
+    and the batch is refilled from later pairs. A refill that overshoots the
+    batch size must not drop the extra pairs: they are still to be compared."""
+    op = ResolveOperation(
+        runner,
+        {
+            "name": "r",
+            "type": "resolve",
+            "comparison_prompt": "{{ input1.name }} vs {{ input2.name }}",
+            "resolution_prompt": "{{ inputs }}",
+            "output": {"schema": {"name": "string"}},
+            "blocking_keys": ["id"],
+            "compare_batch_size": 2,
+        },
+        "gpt-4o-mini",
+        max_threads=2,
+    )
+    matches = {frozenset({"a", "a2"}), frozenset({"b", "b2"})}
+    compared = []
+
+    def fake_compare_pair(prompt, model, item1, item2, *args, **kwargs):
+        compared.append((item1["name"], item2["name"]))
+        return frozenset({item1["name"], item2["name"]}) in matches, 0.0, ""
+
+    monkeypatch.setattr(op, "compare_pair", fake_compare_pair)
+    monkeypatch.setattr(
+        runner.api,
+        "call_llm",
+        lambda *args, **kwargs: SimpleNamespace(
+            response=None, total_cost=0.0, validated=False
+        ),
+    )
+    data = [
+        {"id": i, "name": name} for i, name in enumerate(["a", "a2", "c", "b", "b2"])
+    ]
+
+    op.execute(data)
+
+    # (a, a2) merges in the first batch, so the pairs with a2 are skipped and
+    # the third batch is refilled with (c, b), (c, b2) and (b, b2).
+    assert ("b", "b2") in compared
+    assert len(compared) == len(set(compared))

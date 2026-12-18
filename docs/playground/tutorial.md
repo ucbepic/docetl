@@ -6,6 +6,8 @@ In this tutorial, we'll walk through using DocWrangler to extract funny or memor
 2. Run a basic pipeline with sampling
 3. Examine outputs
 4. Iterate on prompts to improve results
+5. Optimize an operation by decomposition
+6. Ask the AI assistant for help with the pipeline
 
 !!! tip "Using LLMs to Help Write Pipelines"
 
@@ -89,4 +91,28 @@ You can export the results to a CSV file by clicking the "download" button in th
 !!! warning "Model Note"
 
     In this tutorial, we used `azure/gpt-4o` instead of `gpt-4o-mini` since content filters were triggered by `gpt-4o-mini` when processing political debate content. If you encounter similar content filter issues with `gpt-4o-mini`, consider using `azure/gpt-4o` or another model with less restrictive filters.
+
+## Step 6: Optimize an Operation by Decomposition
+
+Prompt improvement refines one operation's prompt. For supported operations, DocWrangler can also analyze the operation and propose a decomposition into smaller steps.
+
+1. Open **Pipeline Settings** and check the **Optimizer Model**. This is the model used for analysis and candidate generation, separately from the model that executes your pipeline.
+2. Run the pipeline on a small sample and inspect the operation's outputs. Optimization uses those outputs to identify validation or processing problems, so choose a sample that includes representative successes and failures.
+3. On the operation card, open the operation menu and choose **Decompose Operation**. Confirm the action in the dialog.
+4. Watch the **Console** tab in the outputs panel. DocWrangler shows optimization progress and its rationale while it analyzes the operation and generates candidate plans.
+5. Review the proposed operations and their prompts before replacing the original step. Run the modified pipeline on the same sample and compare both output quality and selectivity before processing the full dataset.
+
+Optimization calls additional models and can take several minutes. You can stop the current run with **Stop**; cached operation results still apply to steps whose configuration has not changed.
+
+## Step 7: Ask the AI Assistant for Help
+
+The AI assistant can explain the current pipeline and suggest prompts, schemas, or operation changes.
+
+1. Open the playground menu and choose **Show Chat**.
+2. Choose **Set Analysis Goal** and describe what the complete pipeline should extract or decide. The assistant uses this goal together with the serialized pipeline state.
+3. If you want requests to use your own OpenAI account, enable **Personal OpenAI Key** and add `OPENAI_API_KEY` under **Edit → Edit API Keys**. Keep it disabled when using the playground's configured assistant service.
+4. Ask a specific question, such as “Which operation should I change to capture speaker context?” or “Review this output schema for missing fields.” You can also ask it to draft a revised Jinja prompt or YAML configuration.
+5. Review suggestions against your data before applying them. The assistant is a drafting and debugging aid; rerun the affected operations and inspect the outputs after any prompt, schema, or pipeline change.
+
+Use **Clear messages** in the assistant panel to start a new conversation. Clearing the chat does not change the pipeline.
 

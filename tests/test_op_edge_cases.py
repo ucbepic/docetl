@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 from docetl.operations.equijoin import EquijoinOperation
+from docetl.operations.extract import ExtractOperation
 from docetl.operations.link_resolve import LinkResolveOperation
 
 
@@ -67,3 +68,37 @@ def test_equijoin_embedding_fallback_is_an_embedding_model():
     out, _ = op.execute([{"a": "x"}], [{"b": "y"}])
     assert api.embed_models, "embedding blocking path did not run"
     assert all(m == "text-embedding-3-small" for m in api.embed_models), api.embed_models
+
+
+def test_extract_line_ranges_keep_spaces_between_wrapped_lines():
+    """The line-number strategy wraps the text at 80 characters between words.
+    Text extracted across several lines must not glue the last word of a line
+    to the first word of the next, while a long word cut in two stays whole."""
+    long_word = "https://example.com/" + "a" * 100
+    text = " ".join(f"word{i}" for i in range(30)) + " " + long_word + " end"
+
+    class LineRangeAPI:
+        def call_llm(self, *args, **kwargs):
+            return SimpleNamespace(response=None, total_cost=0.0)
+
+        def parse_llm_response(self, *args, **kwargs):
+            return [{"line_ranges": [{"start_line": 1, "end_line": 6}]}]
+
+    runner = SimpleNamespace(config={}, api=LineRangeAPI(), is_cancelled=False)
+    op = ExtractOperation(
+        runner,
+        {
+            "name": "ex",
+            "type": "extract",
+            "prompt": "Extract everything from {{ input.text }}",
+            "document_keys": ["text"],
+        },
+        "gpt-4o-mini",
+        max_threads=2,
+    )
+    lines = op._reformat_text_with_line_numbers(text).split("\n")
+    assert len(lines) == 6  # 3 lines of words, the long word cut in 2, "end"
+
+    out, _ = op.execute([{"text": text}])
+
+    assert out[0]["text_extracted_ex"] == text

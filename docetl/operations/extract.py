@@ -134,9 +134,9 @@ class ExtractOperation(BaseOperation):
             the lines that continue a word cut at the end of the previous line.
         """
         words = text.split()
-        lines = []
-        word_continuations = set()
-        current_line = []
+        lines: list[str] = []
+        word_continuations: set[int] = set()
+        current_line: list[str] = []
         current_length = 0
 
         for word in words:
@@ -324,7 +324,7 @@ Do not include explanatory text in your response, only the JSON object.
                         end_line = max(start_line, min(end_line, len(lines)))
 
                 # Extract the actual text from the specified lines without line numbers
-                extracted_content = []
+                extracted_content: list[str] = []
                 for i in range(start_line - 1, end_line):
                     # Lines were wrapped between words: put the space back,
                     # unless the line continues a long word cut in two.

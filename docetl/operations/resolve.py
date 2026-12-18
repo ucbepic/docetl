@@ -680,22 +680,17 @@ class ResolveOperation(BaseOperation, CascadeMixin):
                 and find_cluster(pair[1], cluster_map) == pair[1]
             ]
 
-            # Expand better_batch if it doesn’t reach batch_size
+            # Expand better_batch if it doesn’t reach batch_size. Take one
+            # pair at a time, so that no pair past the end of the batch is
+            # consumed without being compared.
             while len(better_batch) < batch_size and batch_end < len(blocked_pairs):
-                # Move batch_end forward by batch_size to get more pairs
-                next_end = batch_end + batch_size
-                next_batch = blocked_pairs[batch_end:next_end]
-
-                better_batch.extend(
-                    pair
-                    for pair in next_batch
-                    if find_cluster(pair[0], cluster_map) == pair[0]
+                pair = blocked_pairs[batch_end]
+                batch_end += 1
+                if (
+                    find_cluster(pair[0], cluster_map) == pair[0]
                     and find_cluster(pair[1], cluster_map) == pair[1]
-                )
-
-                # Update batch_end to prevent overlapping in the next loop
-                batch_end = next_end
-            better_batch = better_batch[:batch_size]
+                ):
+                    better_batch.append(pair)
             last_processed = batch_end
             with ThreadPoolExecutor(max_workers=self.max_threads) as executor:
                 future_to_pair = {

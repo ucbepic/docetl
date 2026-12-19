@@ -45,6 +45,28 @@ def section(text):
     )
 
 
+def test_missing_document_id_does_not_group_unrelated_chunks(runner):
+    rows = [chunk(0, [(1, "First")]), chunk(1, doc="second")]
+    with pytest.raises(KeyError, match="document_id"):
+        operation(runner, doc_id_key="document_id").execute(rows)
+
+
+@pytest.mark.parametrize("literal", [True, False])
+def test_document_id_path_keeps_header_context_local(runner, literal):
+    rows = [chunk(0, [(1, "First")]), chunk(1, doc="second"), chunk(2)]
+    for row in rows:
+        if literal:
+            row["meta.id"] = row["doc"]
+        else:
+            row["meta"] = {"id": row["doc"]}
+    output, _ = operation(runner, doc_id_key="meta.id").execute(rows)
+    assert {row["order"]: section(row["text_rendered"]) for row in output} == {
+        0: "",
+        1: "",
+        2: "_Current Section:_ # First",
+    }
+
+
 def test_headingless_continuation_inherits_active_section(runner):
     rows = [chunk(0, [(1, "Document")]), chunk(1, [(2, "Section")]), chunk(2)]
     original = copy.deepcopy(rows)

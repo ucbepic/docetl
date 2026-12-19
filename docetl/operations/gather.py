@@ -4,7 +4,7 @@ from jinja2.exceptions import UndefinedError
 from pydantic import field_validator
 
 from docetl.operations.base import BaseOperation, Cardinality
-from docetl.operations.utils.validation import lookup_field
+from docetl.operations.utils.validation import lookup_field, lookup_field_strict
 
 
 class GatherOperation(BaseOperation):
@@ -114,7 +114,7 @@ class GatherOperation(BaseOperation):
         # Group chunks by document ID
         grouped_chunks = {}
         for item in input_data:
-            doc_id = lookup_field(item, doc_id_key)
+            doc_id = lookup_field_strict(item, doc_id_key)
             if doc_id not in grouped_chunks:
                 grouped_chunks[doc_id] = []
             grouped_chunks[doc_id].append(item)

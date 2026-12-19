@@ -1,3 +1,4 @@
+import unicodedata
 from collections import defaultdict
 from typing import Any, Literal, Union
 
@@ -8,6 +9,18 @@ from docetl.operations.base import BaseOperation, Cardinality
 from docetl.operations.clustering_utils import get_embeddings_for_clustering
 from docetl.operations.utils import strict_render
 from docetl.operations.utils.validation import lookup_field
+
+
+def _fts_tokens(text: str) -> list[str]:
+    """Lowercase and split on whitespace after dropping punctuation, keeping any script."""
+    # Combining marks stay: dropping them would split Arabic/Indic words apart
+    kept = (
+        char
+        if char.isalnum() or char.isspace() or unicodedata.category(char)[0] == "M"
+        else " "
+        for char in text.lower()
+    )
+    return "".join(kept).split()
 
 
 class SampleOperation(BaseOperation):
@@ -575,22 +588,15 @@ class SampleOperation(BaseOperation):
             from rank_bm25 import BM25Okapi
         except ImportError:
             # Fall back to TF-IDF if rank-bm25 is not installed
-            import re
-
             from sklearn.feature_extraction.text import TfidfVectorizer
 
-            def normalize_text(text):
-                """Normalize text for better FTS matching."""
-                text = text.lower()
-                text = re.sub(r"\s+", " ", text)
-                text = re.sub(r"[^a-z0-9\s]", " ", text)
-                return text.strip()
-
             documents = [
-                normalize_text(" ".join(str(item[key]) for key in keys if key in item))
+                " ".join(
+                    _fts_tokens(" ".join(str(item[key]) for key in keys if key in item))
+                )
                 for item in input_data
             ]
-            normalized_query = normalize_text(query)
+            normalized_query = " ".join(_fts_tokens(query))
 
             if not any(documents):
                 return input_data[:n_samples], 0.0
@@ -600,7 +606,7 @@ class SampleOperation(BaseOperation):
                 stop_words="english",
                 ngram_range=(1, 1),  # Use unigrams only for FTS-like behavior
                 max_features=10000,
-                token_pattern=r"\b[a-z0-9]+\b",
+                token_pattern=r"\S+",
                 min_df=1,
                 max_df=0.95,
             )
@@ -618,24 +624,11 @@ class SampleOperation(BaseOperation):
             output_data = [input_data[idx] for idx in top_indices]
             return output_data, 0.0
 
-        import re
-
-        def preprocess_text(text):
-            """Preprocess text for BM25: lowercase, remove punctuation, split into tokens."""
-            # Convert to lowercase
-            text = text.lower()
-            # Remove punctuation and special characters, keep alphanumeric and spaces
-            text = re.sub(r"[^a-z0-9\s]", " ", text)
-            # Remove extra whitespace
-            text = re.sub(r"\s+", " ", text).strip()
-            # Split into tokens
-            return text.split()
-
         # Create tokenized documents from the specified keys
         tokenized_docs = []
         for item in input_data:
             doc_text = " ".join(str(item[key]) for key in keys if key in item)
-            tokenized_docs.append(preprocess_text(doc_text))
+            tokenized_docs.append(_fts_tokens(doc_text))
 
         # Handle empty documents
         if not any(tokenized_docs):
@@ -645,7 +638,7 @@ class SampleOperation(BaseOperation):
         bm25 = BM25Okapi(tokenized_docs)
 
         # Tokenize query
-        tokenized_query = preprocess_text(query)
+        tokenized_query = _fts_tokens(query)
 
         # Get BM25 scores
         scores = bm25.get_scores(tokenized_query)

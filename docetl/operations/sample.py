@@ -23,7 +23,8 @@ class SampleOperation(BaseOperation):
         For outliers:
             - embedding_keys: list[str] - Keys for embeddings
             - std: float - Std deviation cutoff
-            - samples: int/float - Number of outliers
+            - samples: int/float - Number or fraction of outliers, counted from
+              the furthest row (ties go to the earlier row)
             - keep: bool - Keep outliers (True) or remove them (False)
             - center: dict - Optional center point
     """
@@ -441,23 +442,25 @@ class SampleOperation(BaseOperation):
         # Calculate distances
         distances = np.sqrt(((embeddings - center) ** 2).sum(axis=1))
 
-        # Determine cutoff
+        # Determine which rows are outliers
         if "std" in outliers_config:
             cutoff = (
                 np.sqrt((embeddings.std(axis=0) ** 2).sum()) * outliers_config["std"]
             )
+            is_outlier = distances > cutoff
         else:  # "samples" in method_kwargs
-            distance_distribution = np.sort(distances)
-            n_samples = outliers_config["samples"]
-            if isinstance(n_samples, float):
-                n_samples = int(n_samples * len(distance_distribution))
-            cutoff = distance_distribution[
-                min(n_samples, len(distance_distribution) - 1)
-            ]
+            n_outliers = outliers_config["samples"]
+            if isinstance(n_outliers, float):
+                n_outliers = int(n_outliers * len(distances))
+            # Rank instead of using a cutoff distance, so ties cannot change the
+            # count. The stable sort gives ties to the earlier row.
+            furthest_first = np.argsort(-distances, kind="stable")
+            is_outlier = np.zeros(len(distances), dtype=bool)
+            is_outlier[furthest_first[:n_outliers]] = True
 
-        # Filter based on cutoff
+        # Keep or remove the outliers
         keep = outliers_config.get("keep", False)
-        include = distances > cutoff if keep else distances <= cutoff
+        include = is_outlier if keep else ~is_outlier
 
         output_data = [item for idx, item in enumerate(input_data) if include[idx]]
         return output_data, cost

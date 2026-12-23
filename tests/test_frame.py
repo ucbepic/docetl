@@ -554,6 +554,26 @@ def test_read_dir_extracts_pdf_and_docx(tmp_path):
     assert "junk.bin" not in rows
 
 
+def test_read_dir_counts_and_samples_only_readable_files(tmp_path):
+    (tmp_path / "00.bin").write_bytes(b"\x00xyz")
+    (tmp_path / "01.txt").write_text("alpha")
+    (tmp_path / "02.txt").write_text("beta")
+
+    frame = docetl.read_dir(str(tmp_path))
+    rows = frame._load_input_data()
+    assert [row["text"] for row in rows] == ["alpha", "beta"]
+    assert frame._load_input_data(limit=0) == []
+    assert frame._load_input_data(limit=1) == rows[:1]
+    assert frame._load_input_data(limit=-1) == rows[:-1]
+    assert frame.count() == len(rows)
+
+
+def test_read_dir_empty_directory(tmp_path):
+    frame = docetl.read_dir(str(tmp_path))
+    assert frame.count() == 0
+    assert frame._load_input_data(limit=1) == []
+
+
 def test_read_dir_reads_files_as_text(tmp_path):
     (tmp_path / "a.txt").write_text("alpha doc")
     (tmp_path / "b.md").write_text("beta doc")

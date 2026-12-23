@@ -1,5 +1,7 @@
 import os
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import islice
 from typing import Any, Callable, Literal
 
 import pandas as pd
@@ -298,19 +300,10 @@ class DataLoader:
             return self._apply_parsing_tools(data)
 
         if os.path.isdir(self.path_or_data):
-            data = []
-            for path in self._dir_files(limit):
-                text = _read_file_as_text(path)
-                if text is None:
-                    continue
-                data.append(
-                    {
-                        "path": str(path),
-                        "filename": os.path.basename(path),
-                        "text": text,
-                    }
-                )
-            return self._apply_parsing_tools(data)
+            rows = self._dir_rows()
+            if limit is not None and limit < 0:
+                return self._apply_parsing_tools(list(rows)[:limit])
+            return self._apply_parsing_tools(list(islice(rows, limit)))
 
         _, ext = os.path.splitext(self.path_or_data.lower())
 
@@ -362,14 +355,21 @@ class DataLoader:
             )
         return pd.read_parquet(self.path_or_data).to_dict(orient="records")
 
-    def _dir_files(self, limit: int | None = None) -> list[str]:
-        """All non-hidden files under a directory dataset, sorted, recursive."""
+    def _dir_rows(self) -> Iterator[dict]:
+        """Yield readable files in path order before applying any sampling limit."""
         files = []
         for root, dirs, names in os.walk(self.path_or_data):
             dirs[:] = sorted(d for d in dirs if not d.startswith("."))
             files.extend(os.path.join(root, n) for n in names if not n.startswith("."))
         files.sort()
-        return files[:limit] if limit is not None else files
+        for path in files:
+            text = _read_file_as_text(path)
+            if text is not None:
+                yield {
+                    "path": str(path),
+                    "filename": os.path.basename(path),
+                    "text": text,
+                }
 
     def count(self) -> int:
         """Number of rows the dataset loads to, computed cheaply when possible.
@@ -385,7 +385,9 @@ class DataLoader:
             return len(self.path_or_data)
 
         if os.path.isdir(self.path_or_data):
-            return len(self._dir_files())
+            # Extraction can skip binary or unreadable files. Count rows without
+            # retaining the full text of the directory in memory.
+            return sum(1 for _ in self._dir_rows())
 
         _, ext = os.path.splitext(self.path_or_data.lower())
         if ext == ".parquet":

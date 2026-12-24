@@ -108,7 +108,7 @@ def truncate_messages(
     except Exception:
         encoder = tiktoken.encoding_for_model("gpt-4o")
 
-    encoded_content = encoder.encode(content)
+    encoded_content = encoder.encode(content, disallowed_special=())
     tokens_to_remove = min(len(encoded_content), excess_tokens)
     mid_point = len(encoded_content) // 2
     truncated_encoded = (

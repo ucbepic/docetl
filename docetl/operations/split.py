@@ -141,7 +141,7 @@ class SplitOperation(BaseOperation):
 
             if method == "token_count":
                 token_count = method_kwargs["num_tokens"]
-                tokens = encoder.encode(content)
+                tokens = encoder.encode(content, disallowed_special=())
 
                 for chunk_num, chunk in enumerate(
                     _decode_token_chunks(tokens, encoder, token_count), start=1

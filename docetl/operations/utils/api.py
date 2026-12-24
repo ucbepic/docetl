@@ -694,6 +694,17 @@ class APIWrapper(object):
                             validated = True
                             break
 
+                        self.runner.console.log(
+                            f"[bold red]Validation failed:[/bold red] {val_rule}\n"
+                            f"\t[yellow]Output:[/yellow] {parsed_output}\n"
+                            f"\t({i + 1}/{num_tries})"
+                        )
+                        i += 1
+                        if i >= num_tries:
+                            # Out of attempts: don't request (and pay for) a
+                            # response that would never be validated.
+                            break
+
                         # Append the validation result to messages
                         messages.append(
                             {
@@ -707,12 +718,6 @@ class APIWrapper(object):
                                 "content": f"Your output {parsed_output} either failed to match my specified schema or failed one or more of the following validation rules: {str(val_rule)}\n\nPlease try again.",
                             }
                         )
-                        self.runner.console.log(
-                            f"[bold red]Validation failed:[/bold red] {val_rule}\n"
-                            f"\t[yellow]Output:[/yellow] {parsed_output}\n"
-                            f"\t({i + 1}/{num_tries})"
-                        )
-                        i += 1
 
                         response = self._call_llm_with_cache(
                             model,

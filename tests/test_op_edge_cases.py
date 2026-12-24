@@ -36,6 +36,78 @@ def test_link_resolve_noop_when_all_links_canonical():
     assert cost == 0
 
 
+def _link_resolve_with_fake_llm(monkeypatch, embedded, **config):
+    """A link_resolve op whose LLM matches "Aple" to "Apple" at $1 per
+    comparison, and whose embedding calls cost $0.25 each."""
+
+    def fake_embeddings(items, sampling_config, api):
+        embedded.extend(item["key"] for item in items)
+        return [[1.0, 0.0] for _ in items], 0.25
+
+    monkeypatch.setattr(
+        "docetl.operations.link_resolve.get_embeddings_for_clustering",
+        fake_embeddings,
+    )
+
+    def call_llm(messages, **kwargs):
+        is_same = messages[0]["content"] == "Aple = Apple"
+        return SimpleNamespace(response=is_same, total_cost=1.0, validated=True)
+
+    api = SimpleNamespace(
+        call_llm=call_llm,
+        parse_llm_response=lambda response, **kwargs: [{"is_same": response}],
+    )
+    return LinkResolveOperation(
+        SimpleNamespace(config={}, api=api, is_cancelled=False),
+        {
+            "name": "lr",
+            "type": "link_resolve",
+            "id_key": "title",
+            "link_key": "related_to",
+            "comparison_prompt": "{{ link_value }} = {{ id_value }}",
+            **config,
+        },
+        "gpt-4o-mini",
+        max_threads=2,
+    )
+
+
+def test_link_resolve_cost_includes_embeddings(monkeypatch):
+    op = _link_resolve_with_fake_llm(monkeypatch, [], blocking_threshold=0.7)
+
+    out, cost = op.execute(
+        [
+            {"title": "Apple", "related_to": []},
+            {"title": "Banana", "related_to": ["Aple"]},
+        ]
+    )
+
+    assert out[1]["related_to"] == ["Apple"]
+    # 2 comparisons at $1, and 2 embedding calls (ids, links) at $0.25.
+    assert cost == 2.5
+
+
+def test_link_resolve_without_threshold_compares_every_pair(monkeypatch):
+    """Answering yes to "continue without blocking?" must run the operation,
+    with no embeddings: there is no threshold to compare them to."""
+    monkeypatch.setattr(
+        "docetl.operations.link_resolve.Confirm.ask", lambda *args, **kwargs: True
+    )
+    embedded = []
+    op = _link_resolve_with_fake_llm(monkeypatch, embedded)
+
+    out, cost = op.execute(
+        [
+            {"title": "Apple", "related_to": []},
+            {"title": "Banana", "related_to": ["Aple"]},
+        ]
+    )
+
+    assert out[1]["related_to"] == ["Apple"]
+    assert cost == 2.0
+    assert embedded == []
+
+
 def test_equijoin_embedding_fallback_is_an_embedding_model():
     """The auto-blocking path must never fall back to the chat default_model
     for embeddings (embedding endpoints reject chat models)."""

@@ -381,7 +381,7 @@ def truncate_sample_data(
                     except Exception:
                         encoder = tiktoken.encoding_for_model("gpt-4o")
                     encoded_value = encoder.encode(str(data[key]))
-                    tokens_to_keep = remaining_tokens - 20
+                    tokens_to_keep = max(remaining_tokens - 20, 0)
                     start_tokens = min(tokens_to_keep // 2, field_tokens // 2)
                     end_tokens = min(
                         tokens_to_keep - start_tokens, field_tokens - start_tokens
@@ -390,7 +390,8 @@ def truncate_sample_data(
                     truncated_encoded = (
                         encoded_value[:start_tokens]
                         + encoder.encode("[....truncated content...]")
-                        + encoded_value[-end_tokens:]
+                        # not [-end_tokens:], which keeps everything when it is 0
+                        + encoded_value[len(encoded_value) - end_tokens :]
                     )
 
                     truncated_value = encoder.decode(truncated_encoded)

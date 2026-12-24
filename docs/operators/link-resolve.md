@@ -160,7 +160,7 @@ flowchart LR
 - `type`: Must be set to "link_resolve".
 - `id_key`: A key to use for item id:s
 - `link_key`: A key to make replacements in
-- `blocking_threshold`: Embedding similarity threshold for considering entries as potential matches
+- `blocking_threshold`: Embedding similarity threshold for considering entries as potential matches. Without it, you are asked to confirm, and every unmatched link is compared to every id.
 - `comparison_prompt`: The prompt template to use for comparing potential matches.
 
 ## Optional Parameters

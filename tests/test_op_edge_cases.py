@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from docetl.operations.equijoin import EquijoinOperation
 from docetl.operations.extract import ExtractOperation
 from docetl.operations.link_resolve import LinkResolveOperation
+from docetl.operations.reduce import ReduceOperation
 from docetl.operations.resolve import ResolveOperation
 
 
@@ -148,3 +149,40 @@ def test_resolve_compares_every_pair_when_a_batch_is_refilled(runner, monkeypatc
     # the third batch is refilled with (c, b), (c, b2) and (b, b2).
     assert ("b", "b2") in compared
     assert len(compared) == len(set(compared))
+
+
+def test_reduce_all_key_uses_group_name_and_persists_intermediates():
+    """``reduce_key: _all`` puts every row in one group. Its group key must line
+    up with ``reduce_keys`` like any other key: no ``"_all": "_"`` value in the
+    prompt context or the output, and persisted intermediates are attached."""
+    prompts = []
+
+    class FoldAPI:
+        def call_llm(self, model, op_type, messages, schema, **kwargs):
+            prompts.append(messages[0]["content"])
+            return SimpleNamespace(
+                response={"summary": "s"}, total_cost=0.0, validated=True
+            )
+
+    runner = SimpleNamespace(config={}, api=FoldAPI(), is_cancelled=False)
+    op = ReduceOperation(
+        runner,
+        {
+            "name": "r",
+            "type": "reduce",
+            "reduce_key": "_all",
+            "prompt": "{{ reduce_key }} {{ inputs }}",
+            "fold_prompt": "{{ reduce_key }} {{ output }} {{ inputs }}",
+            "fold_batch_size": 1,
+            "output": {"schema": {"summary": "string"}},
+            "persist_intermediates": True,
+        },
+        "gpt-4o-mini",
+        max_threads=2,
+    )
+    out, _ = op.execute([{"t": 1}, {"t": 2}, {"t": 3}])
+
+    assert len(out) == 1
+    assert out[0]["_all"] == "_all"
+    assert len(out[0]["_r_intermediates"]) == 3
+    assert all(p.startswith("{'_all': '_all'}") for p in prompts), prompts

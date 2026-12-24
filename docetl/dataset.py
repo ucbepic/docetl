@@ -1,5 +1,5 @@
 import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Literal
 
 import pandas as pd
@@ -472,7 +472,7 @@ class DataLoader:
                     )
                     for item in data
                 ]
-                for future in as_completed(futures):
+                for future in futures:
                     new_data.extend(future.result())
 
             data = new_data

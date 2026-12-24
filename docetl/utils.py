@@ -462,7 +462,7 @@ def extract_output_from_json(yaml_file_path, json_output_path=None):
     if not last_step_operations:
         raise ValueError("No operations found in the last pipeline step")
 
-    last_operation_name = last_step_operations[-1]
+    last_operation_name = op_ref_name(last_step_operations[-1])
     operations = config.get("operations", [])
     last_operation = None
     for op in operations:

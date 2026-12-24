@@ -73,3 +73,11 @@ def test_frame_token_split_preserves_unicode(num_tokens, text):
         .collect()
     )
     assert "".join(row["text_chunk"] for row in result) == text
+
+
+@pytest.mark.parametrize("model", ["gpt-4o", "gpt-4"])
+def test_token_split_keeps_special_token_text(runner, model):
+    text = "GPT-2 separates documents with <|endoftext|> in its training data. " * 3
+    result = split_text(runner, text, 10, model)
+    assert len(result) > 1
+    assert "".join(row["text_chunk"] for row in result) == text

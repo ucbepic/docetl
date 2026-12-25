@@ -225,7 +225,8 @@ def safe_eval(expression: str, output: dict[str, Any]) -> bool:
 
 def convert_val(value: Any, model: str = "gpt-4o-mini") -> dict[str, Any]:
     """Convert a string representation of a type to a dictionary representation."""
-    value = value.strip().lower()
+    original = value.strip()
+    value = original.lower()
     if value in ["str", "text", "string", "varchar"]:
         return {"type": "string"}
     elif value in ["int", "integer"]:
@@ -235,13 +236,13 @@ def convert_val(value: Any, model: str = "gpt-4o-mini") -> dict[str, Any]:
     elif value in ["bool", "boolean"]:
         return {"type": "boolean"}
     elif value.startswith("list["):
-        inner_type = value[5:-1].strip()
+        inner_type = original[5:-1].strip()
         return {"type": "array", "items": convert_val(inner_type, model)}
     elif value == "list":
         raise ValueError("List type must specify its elements, e.g., 'list[str]'")
     elif value.startswith("{") and value.endswith("}"):
         properties = {}
-        for item in value[1:-1].split(","):
+        for item in original[1:-1].split(","):
             key, val = item.strip().split(":")
             properties[key.strip()] = convert_val(val.strip(), model)
         result = {
@@ -253,7 +254,7 @@ def convert_val(value: Any, model: str = "gpt-4o-mini") -> dict[str, Any]:
             result["additionalProperties"] = False
         return result
     elif value.startswith("enum[") and value.endswith("]"):
-        enum_values = value[5:-1].strip().split(",")
+        enum_values = original[5:-1].strip().split(",")
         enum_values = [v.strip() for v in enum_values]
         return {"type": "string", "enum": enum_values}
     else:

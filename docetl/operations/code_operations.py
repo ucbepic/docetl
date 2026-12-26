@@ -231,16 +231,15 @@ class CodeMapOperation(_RowWiseCodeTraits, BaseOperation):
                 desc=f"Processing {self.config['name']} (code_map)",
                 console=self.console,
             )
+            drop_keys = set(self.config.get("drop_keys") or [])
             for i in pbar:
                 result = futures[i].result()
-                if self.config.get("drop_keys"):
-                    result = {
-                        k: v
-                        for k, v in result.items()
-                        if k not in self.config["drop_keys"]
-                    }
                 doc = input_data[i]
                 merged_result = {**doc, **result}
+                if drop_keys:
+                    merged_result = {
+                        k: v for k, v in merged_result.items() if k not in drop_keys
+                    }
                 results.append(merged_result)
 
         return results, 0.0

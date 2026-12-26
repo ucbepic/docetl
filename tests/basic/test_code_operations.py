@@ -174,3 +174,29 @@ def transform(doc):
     results, _ = op.execute([{"text": "dummy"}])
     assert 'keep_this' in results[0]
     assert 'drop_this' not in results[0]
+
+def test_drop_keys_removes_input_and_overwritten_keys(mock_runner):
+    """Test that drop_keys removes input keys, overwritten keys, and transform-only keys"""
+    op = CodeMapOperation(
+        config={
+            "name": "drop_input_test",
+            "type": "code_map",
+            "code": """
+def transform(doc):
+    return {
+        'summary': doc['text'].upper(),
+        'overwrite': 'new',
+        'temp': 'drop'
+    }
+""",
+            "drop_keys": ["text", "overwrite", "temp"],
+        },
+        runner=mock_runner,
+        default_model="gpt-staru-turbo",
+        max_threads=4,
+    )
+
+    docs = [{"text": "raw input", "keep": "ok", "overwrite": "old"}]
+    results, _ = op.execute(docs)
+    assert results == [{"keep": "ok", "summary": "RAW INPUT"}]
+    assert docs == [{"text": "raw input", "keep": "ok", "overwrite": "old"}]

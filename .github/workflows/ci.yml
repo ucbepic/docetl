@@ -74,6 +74,7 @@ jobs:
             tests/test_mypy_check.py
             tests/test_batch_execution.py
             tests/test_batch_protocol.py
+            tests/test_batch_recovery.py
             tests/test_repository_examples.py
           )
           # The decision-model suite is introduced separately in PR #538.

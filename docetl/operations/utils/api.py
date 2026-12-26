@@ -9,6 +9,7 @@ import time
 import uuid
 from dataclasses import replace
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from litellm import (
@@ -32,6 +33,8 @@ from docetl.execution import (
     ExecutionPolicy,
     ExecutionTarget,
     LogicalLLMRequest,
+    PhysicalExecutionPlan,
+    atomic_write,
     compile_execution_plan,
     execute_plan,
 )
@@ -53,6 +56,18 @@ from .validation import (
     safe_eval,
     strict_render,
 )
+
+
+def validation_feedback(output: Any, rules: Any) -> list[dict[str, str]]:
+    """The turns that show a model its rejected output and ask for another."""
+    return [
+        {"role": "assistant", "content": json.dumps(output)},
+        {
+            "role": "user",
+            "content": f"Your output {output} either failed to match my specified schema or failed one or more of the following validation rules: {str(rules)}\n\nPlease try again.",
+        },
+    ]
+
 
 BASIC_MODELS = ["gpt-4o-mini", "gpt-4o"]
 
@@ -452,8 +467,8 @@ class APIWrapper(object):
         """Build one OpenAI-compatible request body without executing it.
 
         Batch backends deliberately support the non-agentic, row-local call
-        shape first. Validation, gleaning, and agent loops need more than one
-        dependent round and are rejected by ``MapOperation`` before this point.
+        shape first. Gleaning and agent loops need more than one dependent
+        round and are rejected by ``MapOperation`` before this point.
         """
         props = {key: convert_val(value) for key, value in output_schema.items()}
         output_mode = op_config.get("output", {}).get("mode", OutputMode.TOOLS.value)
@@ -568,8 +583,13 @@ class APIWrapper(object):
         self,
         calls: list[dict[str, Any]],
         execution_config: dict[str, Any],
+        num_validation_retries: int = 0,
     ) -> list[LLMResult]:
-        """Compile a list of independent LLM calls and execute them as one plan."""
+        """Compile a list of independent LLM calls and execute them as one plan.
+
+        Outputs that a call's ``validation_fn`` rejects are asked for again, all
+        together, as one more plan per retry.
+        """
         execution_config = dict(execution_config)
         policy = ExecutionPolicy.from_config(execution_config)
         if policy.target is ExecutionTarget.PROVIDER_BATCH:
@@ -656,8 +676,8 @@ class APIWrapper(object):
                 )
                 pending.append((index, key, call["model"]))
 
-        if logical_requests:
-            plan = compile_execution_plan(
+        def compile_plan() -> PhysicalExecutionPlan:
+            return compile_execution_plan(
                 logical_requests,
                 policy,
                 lambda request, selected_policy: self._build_completion_request(
@@ -670,7 +690,33 @@ class APIWrapper(object):
                     selected_policy.config,
                 ),
             )
-            effective_target, physical_results = execute_plan(plan)
+
+        attempts_path = None
+        if policy.target is not ExecutionTarget.DIRECT and any(
+            calls[index].get("validation_fn") for index, _, _ in pending
+        ):
+            # Jobs are replayed from disk. When an earlier run used up its
+            # validation retries, its answers must not be replayed as well.
+            attempts_path = (
+                Path(execution_config.get("work_dir", ".docetl/batches"))
+                / f"attempts-{compile_plan().plan_id}"
+            )
+            if attempts_path.exists():
+                execution_config["_attempt"] = int(attempts_path.read_text())
+                policy = replace(policy, config=execution_config)
+
+        costs = [0.0] * len(calls)
+        accepted: list[tuple[str, ModelResponse]] = []
+        for round_number in range(num_validation_retries + 1):
+            if not logical_requests:
+                break
+            if round_number:
+                self.runner.console.log(
+                    f"[yellow]Asking again for {len(logical_requests)} output(s) that "
+                    f"failed validation (retry {round_number}/"
+                    f"{num_validation_retries})[/yellow]"
+                )
+            effective_target, physical_results = execute_plan(compile_plan())
             # completion_cost prices synchronous calls. Apply the batch discount
             # only where it is published and uniform (OpenAI's 50%); self-hosted
             # vLLM has no per-token price at all.
@@ -685,32 +731,76 @@ class APIWrapper(object):
                 multiplier = 0.5
             else:
                 multiplier = 1.0
-            with cache as c:
-                for (index, key, model), physical_result in zip(
-                    pending, physical_results
-                ):
-                    if (
-                        physical_result.error is not None
-                        or physical_result.response is None
-                        or (
-                            physical_result.status_code is not None
-                            and not 200 <= physical_result.status_code < 300
-                        )
-                    ):
-                        results[index] = LLMResult(
-                            response=None, total_cost=0.0, validated=False
-                        )
-                        continue
-                    response = ModelResponse(**physical_result.response)
-                    estimated_cost = completion_cost(response) * multiplier
-                    setattr(response, "_completion_cost", estimated_cost)
-                    self._track_token_usage(model, response)
-                    c.set(key, response)
-                    results[index] = LLMResult(
-                        response=response,
-                        total_cost=estimated_cost,
-                        validated=True,
+            invalid_requests = []
+            invalid_pending = []
+            for request, (index, key, model), physical_result in zip(
+                logical_requests, pending, physical_results
+            ):
+                if (
+                    physical_result.error is not None
+                    or physical_result.response is None
+                    or (
+                        physical_result.status_code is not None
+                        and not 200 <= physical_result.status_code < 300
                     )
+                ):
+                    results[index] = LLMResult(
+                        response=None, total_cost=costs[index], validated=False
+                    )
+                    continue
+                response = ModelResponse(**physical_result.response)
+                estimated_cost = completion_cost(response) * multiplier
+                setattr(response, "_completion_cost", estimated_cost)
+                self._track_token_usage(model, response)
+                costs[index] += estimated_cost
+                validation_fn = calls[index].get("validation_fn")
+                if validation_fn is not None:
+                    try:
+                        output, valid = validation_fn(response)
+                    except InvalidOutputError as exc:
+                        output, valid = exc.output, False
+                    if not valid:
+                        results[index] = LLMResult(
+                            response=None, total_cost=costs[index], validated=False
+                        )
+                        invalid_requests.append(
+                            replace(
+                                request,
+                                messages=[
+                                    *request.messages,
+                                    # Names, not addresses, so that a rerun
+                                    # compiles the same retry.
+                                    *validation_feedback(
+                                        output,
+                                        [
+                                            (
+                                                getattr(rule, "__name__", "rule")
+                                                if callable(rule)
+                                                else rule
+                                            )
+                                            for rule in request.metadata["op_config"][
+                                                "validate"
+                                            ]
+                                        ],
+                                    ),
+                                ],
+                            )
+                        )
+                        invalid_pending.append((index, key, model))
+                        continue
+                accepted.append((key, response))
+                results[index] = LLMResult(
+                    response=response, total_cost=costs[index], validated=True
+                )
+            logical_requests, pending = invalid_requests, invalid_pending
+
+        if logical_requests and attempts_path is not None:
+            atomic_write(attempts_path, str(execution_config.get("_attempt", 0) + 1))
+        # Cache only after the last round: a run stopped between rounds then
+        # compiles the same plans again and resumes their jobs.
+        with cache as c:
+            for key, response in accepted:
+                c.set(key, response)
 
         return [
             (
@@ -987,18 +1077,7 @@ class APIWrapper(object):
                             break
 
                         # Append the validation result to messages
-                        messages.append(
-                            {
-                                "role": "assistant",
-                                "content": json.dumps(parsed_output),
-                            }
-                        )
-                        messages.append(
-                            {
-                                "role": "user",
-                                "content": f"Your output {parsed_output} either failed to match my specified schema or failed one or more of the following validation rules: {str(val_rule)}\n\nPlease try again.",
-                            }
-                        )
+                        messages.extend(validation_feedback(parsed_output, val_rule))
                         self.runner.console.log(
                             f"[bold red]Validation failed:[/bold red] {val_rule}\n"
                             f"\t[yellow]Output:[/yellow] {parsed_output}\n"

@@ -16,7 +16,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 from weakref import WeakValueDictionary
 
 from .models import SCHEDULING_ONLY_CONFIG_KEYS
@@ -72,6 +72,14 @@ class BatchResult:
     body: dict[str, Any] | None
     error: Any | None = None
     status_code: int | None = None
+
+    @property
+    def failed(self) -> bool:
+        return (
+            self.error is not None
+            or self.body is None
+            or (self.status_code is not None and not 200 <= self.status_code < 300)
+        )
 
 
 def atomic_write(path: Path, contents: str) -> None:
@@ -267,7 +275,7 @@ def _job_lock(job_dir: Path) -> Iterator[None]:
                     fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
-def _read_cached_provider_results(
+def _read_cached_results(
     requests: list[BatchRequest], output_path: Path, error_path: Path
 ) -> list[BatchResult] | None:
     """Return a complete checkpoint, or signal that collection must resume."""
@@ -295,10 +303,6 @@ def _execute_provider_batch(
     output_path = job_dir / "output.jsonl"
     error_path = job_dir / "errors.jsonl"
     manifest_path = job_dir / "manifest.json"
-    cached_results = _read_cached_provider_results(requests, output_path, error_path)
-    if cached_results is not None:
-        return cached_results
-
     atomic_write(input_path, _jsonl(request.as_dict() for request in requests))
     provider_kwargs = _provider_kwargs(config)
 
@@ -360,13 +364,35 @@ def _execute_provider_batch(
             output_path,
             _content_text(file_content(file_id=output_file_id, **provider_kwargs)),
         )
-    if error_file_id:
-        atomic_write(
-            error_path,
-            _content_text(file_content(file_id=error_file_id, **provider_kwargs)),
+    errors = (
+        _content_text(file_content(file_id=error_file_id, **provider_kwargs))
+        if error_file_id
+        else ""
+    )
+    if status != "completed":
+        # Record the rows that never ran, so that a rerun submits them again
+        # instead of polling a job that has already ended.
+        answered = {row.get("custom_id") for row in map(json.loads, errors.splitlines())}
+        if output_path.exists():
+            answered |= {row.get("custom_id") for row in _read_jsonl(output_path)}
+        errors = errors.rstrip("\n") + "\n" if errors.strip() else ""
+        errors += _jsonl(
+            {
+                "custom_id": request.custom_id,
+                "error": {"code": f"batch_{status}"},
+            }
+            for request in requests
+            if request.custom_id not in answered
         )
+    if errors:
+        atomic_write(error_path, errors)
     if status != "completed" and not output_path.exists():
-        raise BatchExecutionError(f"Batch {batch_id} ended with status {status!r}")
+        reason = _get(batch, "errors")
+        raise BatchExecutionError(
+            f"Batch {batch_id} ended with status {status!r}"
+            + (f": {reason}" if reason else "")
+            + "; rerun the pipeline to submit it again"
+        )
 
     rows = _read_jsonl(output_path) if output_path.exists() else []
     if error_path.exists():
@@ -442,6 +468,31 @@ def _execute_vllm_batch(
     return _ordered_results(requests, _read_jsonl(output_path))
 
 
+def _execute_or_recover(
+    execute: Callable[..., list[BatchResult]],
+    requests: list[BatchRequest],
+    config: dict[str, Any],
+    job_dir: Path,
+) -> list[BatchResult]:
+    """Run a new job, or only the failed rows of a job that an earlier run finished."""
+    earlier = _read_cached_results(
+        requests, job_dir / "output.jsonl", job_dir / "errors.jsonl"
+    )
+    if earlier is None:
+        return execute(requests, config, job_dir)
+    failed = {result.custom_id for result in earlier if result.failed}
+    if not failed:
+        return earlier
+    retried = _execute_or_recover(
+        execute,
+        [request for request in requests if request.custom_id in failed],
+        config,
+        job_dir / "retry",
+    )
+    by_id = {result.custom_id: result for result in [*earlier, *retried]}
+    return [by_id[request.custom_id] for request in requests]
+
+
 def execute_batch(
     requests: list[BatchRequest], config: dict[str, Any]
 ) -> list[BatchResult]:
@@ -459,7 +510,9 @@ def execute_batch(
     backend = config.get("backend", "litellm")
     with _job_lock(job_dir):
         if backend == "litellm":
-            return _execute_provider_batch(requests, config, job_dir)
+            return _execute_or_recover(
+                _execute_provider_batch, requests, config, job_dir
+            )
         if backend == "vllm":
-            return _execute_vllm_batch(requests, config, job_dir)
+            return _execute_or_recover(_execute_vllm_batch, requests, config, job_dir)
         raise ValueError(f"Unknown batch execution backend {backend!r}")

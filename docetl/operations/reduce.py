@@ -208,10 +208,6 @@ class ReduceOperation(BaseOperation):
                 for name, value in (
                     ("agent", self.agent),
                     ("gleaning", self.gleaning),
-                    (
-                        "validate",
-                        self.model_extra.get("validate") if self.model_extra else None,
-                    ),
                     ("fold_prompt", self.fold_prompt),
                     ("merge_prompt", self.merge_prompt),
                 )
@@ -551,10 +547,17 @@ class ReduceOperation(BaseOperation):
                         "litellm_completion_kwargs", {}
                     ),
                     "op_config": self.config,
+                    "validation_fn": (
+                        self.validation_fn if self.config.get("validate") else None
+                    ),
                 }
             )
 
-        llm_results = self.runner.api.call_llm_compiled(calls, self.config["execution"])
+        llm_results = self.runner.api.call_llm_compiled(
+            calls,
+            self.config["execution"],
+            num_validation_retries=self.num_retries_on_validate_failure,
+        )
         structured_mode = (
             self.config.get("output", {}).get("mode")
             == OutputMode.STRUCTURED_OUTPUT.value

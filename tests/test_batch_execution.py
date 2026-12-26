@@ -709,7 +709,7 @@ def test_inferred_unsupported_litellm_batch_provider_is_rejected():
         )
 
 
-@pytest.mark.parametrize("field", ["agent", "gleaning", "validate", "calibrate"])
+@pytest.mark.parametrize("field", ["agent", "gleaning", "calibrate"])
 def test_batch_execution_rejects_multi_round_map_features(field):
     config = {
         "name": "classify",
@@ -721,7 +721,7 @@ def test_batch_execution_rejects_multi_round_map_features(field):
     config[field] = (
         {"num_rounds": 1, "validation_prompt": "check"}
         if field == "gleaning"
-        else ["output['label']"] if field == "validate" else True
+        else True
     )
     with pytest.raises(ValueError, match="cannot yet be combined"):
         MapOperation.schema.model_validate(config)

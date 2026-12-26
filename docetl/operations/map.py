@@ -7,6 +7,7 @@ import base64
 import copy
 import re
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any, Callable
 
 import requests
@@ -140,7 +141,6 @@ class MapOperation(BaseOperation):
                 for name, value in (
                     ("agent", self.agent),
                     ("gleaning", self.gleaning),
-                    ("validate", self.validation_rules),
                     ("calibrate", self.calibrate),
                     ("batch_prompt", self.batch_prompt),
                     ("pdf_url_key", self.pdf_url_key),
@@ -363,6 +363,40 @@ Reference anchors:"""
             )[0].get("calibration_context", "")
         return ""
 
+    def _validate_response(
+        self,
+        response: dict[str, Any] | ModelResponse,
+        item: dict,
+        operation_config: dict[str, Any],
+    ) -> tuple[dict, bool]:
+        """Check one response against the output schema and the validate rules."""
+        output = (
+            self.runner.api.parse_llm_response(
+                response,
+                schema=operation_config["output"]["schema"],
+                manually_fix_errors=self.manually_fix_errors,
+                use_structured_output=(
+                    operation_config.get("output", {}).get("mode")
+                    == OutputMode.STRUCTURED_OUTPUT.value
+                ),
+            )[0]
+            if isinstance(response, ModelResponse)
+            else response
+        )
+        # Type-check output values against schema declarations
+        is_types_valid, _errors = validate_output_types(
+            output, operation_config["output"]["schema"]
+        )
+        if not is_types_valid:
+            return output, False
+
+        for key, value in item.items():
+            if key not in operation_config["output"]["schema"]:
+                output[key] = value
+        return output, self.runner.api.validate_output(
+            operation_config, output, self.console
+        )
+
     def _execute_compiled(self, input_data: list[dict]) -> tuple[list[dict], float]:
         """Compile independent row calls and execute the selected physical plan."""
         if not self._limit_applies_to_inputs() and self.config.get("limit"):
@@ -400,10 +434,23 @@ Reference anchors:"""
                         "litellm_completion_kwargs", {}
                     ),
                     "op_config": self.config,
+                    "validation_fn": (
+                        partial(
+                            self._validate_response,
+                            item=item,
+                            operation_config=self.config,
+                        )
+                        if self.config.get("validate")
+                        else None
+                    ),
                 }
             )
 
-        llm_results = self.runner.api.call_llm_compiled(calls, self.config["execution"])
+        llm_results = self.runner.api.call_llm_compiled(
+            calls,
+            self.config["execution"],
+            num_validation_retries=self.num_retries_on_validate_failure,
+        )
         structured_mode = (
             self.config.get("output", {}).get("mode")
             == OutputMode.STRUCTURED_OUTPUT.value
@@ -564,38 +611,6 @@ Reference anchors:"""
                     {"type": "text", "text": prompt},
                 ]
 
-            def validation_fn(response: dict[str, Any] | ModelResponse):
-                structured_mode = (
-                    operation_config.get("output", {}).get("mode")
-                    == OutputMode.STRUCTURED_OUTPUT.value
-                )
-                output = (
-                    self.runner.api.parse_llm_response(
-                        response,
-                        schema=operation_config["output"]["schema"],
-                        manually_fix_errors=self.manually_fix_errors,
-                        use_structured_output=structured_mode,
-                    )[0]
-                    if isinstance(response, ModelResponse)
-                    else response
-                )
-                # Type-check output values against schema declarations
-                is_types_valid, _errors = validate_output_types(
-                    output,
-                    operation_config["output"]["schema"],
-                )
-                if not is_types_valid:
-                    return output, False
-
-                for key, value in item.items():
-                    if key not in operation_config["output"]["schema"]:
-                        output[key] = value
-                if self.runner.api.validate_output(
-                    operation_config, output, self.console
-                ):
-                    return output, True
-                return output, False
-
             if self.runner.is_cancelled:
                 raise asyncio.CancelledError("Operation was cancelled")
             llm_result = self.runner.api.call_llm(
@@ -612,7 +627,9 @@ Reference anchors:"""
                     {
                         "num_retries": self.num_retries_on_validate_failure,
                         "val_rule": operation_config.get("validate", []),
-                        "validation_fn": validation_fn,
+                        "validation_fn": lambda response: self._validate_response(
+                            response, item, operation_config
+                        ),
                     }
                 ),
                 gleaning_config=operation_config.get("gleaning", None),

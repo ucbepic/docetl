@@ -214,6 +214,11 @@ same job and completes the checkpoint. The command-line runner currently waits
 synchronously after submitting a job, but because the job identity and inputs
 are durable, stopping the pipeline mid-wait is safe.
 
+Rerunning after a failure submits only what is missing. Rows that the provider
+rejected, and rows left unprocessed when a job failed, expired or was cancelled,
+go into a new job under `<job-hash>/retry/`. Rows that succeeded are not paid for
+twice.
+
 Provider output order is not trusted; DocETL joins responses to inputs by
 `custom_id` and restores input order.
 
@@ -330,6 +335,21 @@ call: the compiled plan holds one request per group.
     )
     ```
 
+### Validation retries
+
+`validate` works with deferred execution in `map`, `filter` and `reduce`. When
+the results arrive, DocETL checks each output against its schema and rules. All
+rejected rows go into one follow-up job, with the rejected answer and the rules
+added to each prompt. This repeats up to `num_retries_on_validate_failure` times
+(2 by default), so with a hosted provider each retry is another batch to wait for.
+`deadline_seconds`, when set, applies to each of these jobs separately.
+
+A row that is still invalid fails the operation, or is dropped with
+`skip_on_error: true`. Valid rows stay cached, invalid answers never do, and a
+rerun asks for the invalid rows afresh.
+
+### Fold and merge
+
 Fold/merge reduce is rejected because each fold round depends on the previous
 round's output. Supporting it means compiling one plan per round, which the
 executor contract already allows a future pass to do.
@@ -339,11 +359,10 @@ executor contract already allows a future pass to do.
 Compiled execution currently covers independent `map` calls, the non-cascade
 `filter` path, and single-round `reduce` groups. It supports DocETL's
 tool-call and structured-output modes, caching, retrieval context,
-observability, and `skip_on_error`.
+observability, validation retries, and `skip_on_error`.
 
 Features that create dependent follow-up calls are rejected at validation
-rather than silently changing semantics: agents, gleaning, validation retries,
-calibration, cascades, decision-model filters, and fold/merge reduce.
+rather than silently changing semantics: agents, gleaning, calibration, cascades, decision-model filters, and fold/merge reduce.
 `batch_prompt` and PDF inputs are also not yet combined with deferred execution, and a filter `limit` is
 rejected because DocETL cannot know which rows pass until the full batch has
 run.

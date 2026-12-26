@@ -92,7 +92,7 @@ def _fake_completion(**kwargs: Any) -> ModelResponse:
         id="example-smoke",
         object="chat.completion",
         created=0,
-        model="gpt-4o-mini",
+        model="gpt-6-luna",
         choices=[{"index": 0, "finish_reason": "stop", "message": message}],
         usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
     )
@@ -198,7 +198,7 @@ def test_pipeline_example_executes_offline(
             and operation.get("type") in {"map", "filter", "reduce"}
             and not incompatible
         ):
-            operation["model"] = "gpt-4o-mini"
+            operation["model"] = "gpt-6-luna"
             operation["execution"] = {
                 "mode": "batch",
                 "backend": "litellm",

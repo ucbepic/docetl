@@ -36,7 +36,7 @@ pytestmark = pytest.mark.skipif(not AIMOCK_URL, reason="needs AIMOCK_URL")
 def _runner(**config):
     return DSLRunner(
         {
-            "default_model": "openai/gpt-4o-mini",
+            "default_model": "openai/gpt-6-luna",
             "bypass_cache": True,
             "operations": [],
             "pipeline": {"steps": [], "output": {"path": "/tmp/out.json"}},
@@ -53,8 +53,11 @@ def runner(monkeypatch):
 
 
 def _execute(cls, runner, config, rows, execution=None):
-    config = {**config, **({"execution": execution} if execution else {})}
-    return cls(runner, config, "openai/gpt-4o-mini", 4).execute(rows)[0]
+    # gpt-6-luna rejects tool calls in Chat Completions while reasoning is on.
+    config = {**config, "litellm_completion_kwargs": {"reasoning_effort": "none"}}
+    if execution:
+        config["execution"] = execution
+    return cls(runner, config, "openai/gpt-6-luna", 4).execute(rows)[0]
 
 
 MAP = {

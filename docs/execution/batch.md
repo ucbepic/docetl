@@ -37,7 +37,7 @@ cheaply before moving a high-volume operation to a batch backend.
     ```yaml
     - name: extract_facts
       type: map
-      model: gpt-4o-mini
+      model: gpt-6-luna
       prompt: "Extract facts from {{ input.text }}"
       output:
         schema:
@@ -55,7 +55,7 @@ cheaply before moving a high-volume operation to a batch backend.
         .map(
             prompt="Extract facts from {{ input.text }}",
             output={"schema": {"facts": "list[str]"}},
-            model="gpt-4o-mini",
+            model="gpt-6-luna",
             execution={"mode": "direct", "concurrency": 20},
         )
         .collect()
@@ -74,7 +74,9 @@ supported by ordinary LiteLLM completions.
     ```yaml
     - name: classify_documents
       type: map
-      model: openai/gpt-4o-mini
+      model: openai/gpt-6-luna
+      litellm_completion_kwargs:
+        reasoning_effort: none
       prompt: "Classify this document: {{ input.text }}"
       output:
         schema:
@@ -95,7 +97,8 @@ supported by ordinary LiteLLM completions.
         .map(
             prompt="Classify this document: {{ input.text }}",
             output={"schema": {"category": "string"}},
-            model="openai/gpt-4o-mini",
+            model="openai/gpt-6-luna",
+            litellm_completion_kwargs={"reasoning_effort": "none"},
             execution={
                 "mode": "batch",
                 "backend": "litellm",
@@ -108,8 +111,12 @@ supported by ordinary LiteLLM completions.
     )
     ```
 
+`reasoning_effort: none` is needed for `gpt-6-luna`: batch rows use OpenAI's Chat
+Completions endpoint, where that model rejects tool calls while reasoning is on.
+Without it, every row in the batch fails.
+
 DocETL infers the provider adapter from a normal LiteLLM model string, so for
-supported providers changing `openai/gpt-4o-mini` to a model such as
+supported providers changing `openai/gpt-6-luna` to a model such as
 `vertex_ai/gemini-...` is enough. Set `provider` explicitly when using a model
 alias or custom routing. If you use a LiteLLM model alias for multi-account
 routing, set `routing_model` in the execution block as well.
@@ -234,7 +241,9 @@ fall back to the ordinary direct API:
     ```yaml
     - name: classify_documents
       type: map
-      model: openai/gpt-4o-mini
+      model: openai/gpt-6-luna
+      litellm_completion_kwargs:
+        reasoning_effort: none
       prompt: "Classify this document: {{ input.text }}"
       output:
         schema:
@@ -258,7 +267,8 @@ fall back to the ordinary direct API:
         .map(
             prompt="Classify this document: {{ input.text }}",
             output={"schema": {"category": "string"}},
-            model="openai/gpt-4o-mini",
+            model="openai/gpt-6-luna",
+            litellm_completion_kwargs={"reasoning_effort": "none"},
             execution={
                 "mode": "batch",
                 "backend": "litellm",
@@ -312,7 +322,8 @@ call: the compiled plan holds one request per group.
             reduce_key="account_id",
             prompt="Summarize these events for the account: {{ inputs }}",
             output={"schema": {"summary": "string"}},
-            model="openai/gpt-4o-mini",
+            model="openai/gpt-6-luna",
+            litellm_completion_kwargs={"reasoning_effort": "none"},
             execution={"mode": "batch", "backend": "litellm"},
         )
         .collect()

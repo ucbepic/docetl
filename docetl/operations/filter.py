@@ -37,6 +37,7 @@ _DECISION_UNSUPPORTED_OPTIONS = {
     "batch_prompt": "decision models evaluate one row per call",
     "tools": "decision models cannot call tools",
     "calibrate": "calibration context would not be sent to the decision model",
+    "execution": "compiled execution only covers chat completions",
 }
 
 

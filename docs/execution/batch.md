@@ -343,7 +343,11 @@ observability, and `skip_on_error`.
 
 Features that create dependent follow-up calls are rejected at validation
 rather than silently changing semantics: agents, gleaning, validation retries,
-calibration, cascades, and fold/merge reduce. `batch_prompt` and PDF inputs
-are also not yet combined with deferred execution, and a filter `limit` is
+calibration, cascades, decision-model filters, and fold/merge reduce.
+`batch_prompt` and PDF inputs are also not yet combined with deferred execution, and a filter `limit` is
 rejected because DocETL cannot know which rows pass until the full batch has
 run.
+
+Compiled requests go to the operation's own `api_base`, or to
+`default_lm_api_base` when that is set; `provider_kwargs` overrides both for a
+provider batch. `fallback_models` are not used by compiled execution.

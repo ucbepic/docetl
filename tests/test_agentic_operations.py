@@ -84,8 +84,7 @@ def test_agent_tools_are_visible_in_query_plan() -> None:
     )
     runner = frame._build_runner()
     _, plan = format_query_plan(
-        runner.last_op_container,
-        runner.op_container_map,
+        runner._plan,
         default_model=runner.default_model,
     )
     assert "agent tools" in plan
@@ -109,8 +108,7 @@ def test_subagent_tool_is_visible_in_query_plan() -> None:
     )
     runner = frame._build_runner()
     _, plan = format_query_plan(
-        runner.last_op_container,
-        runner.op_container_map,
+        runner._plan,
         default_model=runner.default_model,
     )
     assert "agent tools" in plan

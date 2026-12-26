@@ -1329,3 +1329,87 @@ def test_compiled_reduce_preserves_legacy_group_metadata(monkeypatch):
     assert {row["team"]: row for row in compiled_output} == {
         row["team"]: row for row in legacy_output
     }
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (
+            {"cascade": {"proxy_model": "gpt-4o-mini", "target": 0.9}},
+            "cascade",
+        ),
+        ({"decision_model": True}, "execution"),
+    ],
+)
+def test_filter_rejects_paths_that_would_ignore_execution(extra, message):
+    from docetl.operations.filter import FilterOperation
+
+    config = {
+        "name": "keep",
+        "type": "filter",
+        "model": "gpt-4o-mini",
+        "prompt": "Keep {{ input.text }}?",
+        "output": {"schema": {"keep": "boolean"}},
+    }
+    FilterOperation.schema.model_validate({**config, **extra})
+    with pytest.raises(ValueError, match=message):
+        FilterOperation.schema.model_validate(
+            {**config, **extra, "execution": {"mode": "direct"}}
+        )
+
+
+@pytest.mark.parametrize("mode", ["direct", "batch"])
+def test_compiled_calls_use_default_api_base_and_share_its_cache(
+    mode, tmp_path, monkeypatch
+):
+    import litellm
+    from diskcache import Cache
+    from litellm import ModelResponse
+
+    import docetl.execution.runtime as runtime_module
+    import docetl.operations.utils.api as api_module
+
+    isolated_cache = Cache(str(tmp_path / "cache"))
+    monkeypatch.setattr(api_module, "cache", isolated_cache)
+    seen = []
+    body = _response_row("request-0", "same")["response"]["body"]
+
+    def fake_completion(**kwargs):
+        seen.append(kwargs["api_base"])
+        return ModelResponse(**body)
+
+    def fake_execute_batch(requests, config):
+        seen.append(config["provider_kwargs"]["api_base"])
+        return [BatchResult(requests[0].custom_id, body, status_code=200)]
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    monkeypatch.setattr(runtime_module, "execute_batch", fake_execute_batch)
+    monkeypatch.setattr(
+        api_module,
+        "completion",
+        lambda **kwargs: pytest.fail("uncompiled call should reuse the cache"),
+    )
+    runner = DSLRunner(
+        {
+            "default_model": "gpt-4o-mini",
+            "default_lm_api_base": "http://gateway.internal/v1",
+            "operations": [],
+            "pipeline": {"steps": [], "output": {"path": "/tmp/out.json"}},
+        }
+    )
+    config = {
+        "name": "classify",
+        "type": "map",
+        "prompt": "Classify {{ input.text }}",
+        "output": {"schema": {"label": "string"}},
+    }
+    rows = [{"text": "one"}]
+    compiled = MapOperation(
+        runner, {**config, "execution": {"mode": mode}}, "gpt-4o-mini", 1
+    )
+    first, _ = compiled.execute(rows)
+    second, _ = MapOperation(runner, config, "gpt-4o-mini", 1).execute(rows)
+
+    assert seen == ["http://gateway.internal/v1"]
+    assert first == second == [{"text": "one", "label": "same"}]
+    isolated_cache.close()

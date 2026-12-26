@@ -1,0 +1,41 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "Add up the scores of team blue: 2 ",
+        "model": "gpt-4o-mini",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "send_output",
+            "arguments": "{\"total\":2}",
+            "id": "call_jcEXsmtsbDrRU75ugUkY1htc"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 186,
+          "completion_tokens": 5,
+          "total_tokens": 191,
+          "prompt_tokens_details": {
+            "cached_tokens": 0,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0
+          }
+        }
+      },
+      "metadata": {
+        "systemHash": "4b9c4c92",
+        "toolsHash": "f1821623",
+        "requestHash": "77bfce7ced8dceb2"
+      }
+    }
+  ]
+}

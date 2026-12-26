@@ -89,7 +89,7 @@ jobs:
           version: "1.62.0"
           config: tests/fixtures/aimock/aimock.json
 
-      - name: Run compiled execution tests against aimock
+      - name: Replay recorded OpenAI responses through compiled execution
         env:
           AIMOCK_URL: ${{ steps.aimock.outputs.url }}
         run: uv run --no-sync pytest tests/test_aimock_execution.py

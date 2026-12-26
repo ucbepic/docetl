@@ -1,0 +1,41 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "Add up the scores of team red: 1 3 ",
+        "model": "gpt-4o-mini",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "send_output",
+            "arguments": "{\"total\":4}",
+            "id": "call_ORWDf8TS4mFl3MoDrNthrf0S"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 188,
+          "completion_tokens": 5,
+          "total_tokens": 193,
+          "prompt_tokens_details": {
+            "cached_tokens": 0,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0
+          }
+        }
+      },
+      "metadata": {
+        "systemHash": "4b9c4c92",
+        "toolsHash": "f1821623",
+        "requestHash": "ae5af63e07ba428c"
+      }
+    }
+  ]
+}

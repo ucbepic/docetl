@@ -1,4 +1,4 @@
 {
   "strict": true,
-  "llm": { "fixtures": "tests/fixtures/aimock/docetl.json" }
+  "llm": { "fixtures": "tests/fixtures/aimock/recorded" }
 }

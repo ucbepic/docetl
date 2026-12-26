@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Deferred batch execution",
+    "output": "batch-execution.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "Operation"
+        },
+        "backend": {
+          "label": "Execution compiler"
+        },
+        "external": {
+          "label": "Model backend"
+        },
+        "database": {
+          "label": "Saved on disk"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "op",
+      "type": "frontend",
+      "label": "map / filter / reduce",
+      "sublabel": "render prompts, check cache"
+    },
+    {
+      "id": "plan",
+      "type": "backend",
+      "label": "Execution plan",
+      "sublabel": "one request per row or group"
+    },
+    {
+      "id": "direct",
+      "type": "external",
+      "label": "Direct calls",
+      "sublabel": "concurrent LiteLLM"
+    },
+    {
+      "id": "batch",
+      "type": "external",
+      "label": "Provider batch job",
+      "sublabel": "LiteLLM Files + Batches"
+    },
+    {
+      "id": "vllm",
+      "type": "external",
+      "label": "Offline vLLM",
+      "sublabel": "vllm run-batch"
+    },
+    {
+      "id": "disk",
+      "type": "database",
+      "label": "Job folder",
+      "sublabel": "manifest.json, output.jsonl"
+    },
+    {
+      "id": "join",
+      "type": "backend",
+      "label": "Match results",
+      "sublabel": "by custom_id, then parse"
+    }
+  ],
+  "connections": [
+    {
+      "from": "op",
+      "to": "plan",
+      "label": "cache misses",
+      "variant": "emphasis"
+    },
+    {
+      "from": "plan",
+      "to": "direct",
+      "label": "direct",
+      "variant": "default"
+    },
+    {
+      "from": "plan",
+      "to": "batch",
+      "label": "batch + litellm",
+      "variant": "emphasis"
+    },
+    {
+      "from": "plan",
+      "to": "vllm",
+      "label": "batch + vllm",
+      "variant": "default"
+    },
+    {
+      "from": "batch",
+      "to": "direct",
+      "label": "deadline missed",
+      "variant": "dashed"
+    },
+    {
+      "from": "batch",
+      "to": "disk",
+      "label": "save job ID, resume",
+      "variant": "default"
+    },
+    {
+      "from": "direct",
+      "to": "join",
+      "variant": "default"
+    },
+    {
+      "from": "batch",
+      "to": "join",
+      "variant": "emphasis"
+    },
+    {
+      "from": "vllm",
+      "to": "join",
+      "variant": "default"
+    }
+  ]
+}

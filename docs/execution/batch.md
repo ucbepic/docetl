@@ -7,18 +7,7 @@ prompts into provider-neutral logical requests, and the configured policy
 decides whether they run as concurrent direct calls, as a hosted provider
 Batch job, or as an offline `vllm run-batch` job.
 
-```mermaid
-flowchart LR
-    A[Operation prompts] --> B[Logical requests]
-    B --> C{execution policy}
-    C -->|"mode: direct"| D[Concurrent LiteLLM calls]
-    C -->|"batch + litellm"| E[Provider Batch job]
-    C -->|"batch + vllm"| F[vllm run-batch]
-    D --> G[Results joined by custom_id]
-    E --> G
-    F --> G
-    G --> H[Existing parsing and caching]
-```
+![Prompts that miss the cache become one execution plan, which runs as direct calls, a provider batch job, or an offline vLLM run. Provider job IDs are saved to disk so a rerun resumes them, and a missed deadline falls back to direct calls. Results are matched by custom_id and parsed.](../assets/batch-execution.svg)
 
 Caching, schema parsing, and operation semantics sit above this boundary, so
 changing the physical target does not change prompts or result parsing.

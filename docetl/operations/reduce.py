@@ -368,6 +368,13 @@ class ReduceOperation(BaseOperation):
 
             total_cost += cost
 
+            if result is None:
+                self.console.log(
+                    f"[bold red]Reduce operation {self.config['name']} produced no "
+                    f"validated output for group {key}; dropping the group.[/bold red]"
+                )
+                return None, total_cost
+
             # Add the counts of items in the group to the result
             result[f"_counts_prereduce_{self.config['name']}"] = len(group_elems)
 

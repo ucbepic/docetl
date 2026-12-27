@@ -129,6 +129,26 @@ class BaseOperation(ABC, metaclass=BaseOperationMeta):
         gleaning: GleaningConfig | None = None
         retriever: str | None = None
 
+        @field_validator("output", check_fields=False)
+        @classmethod
+        def validate_output_descriptions(cls, output: Any) -> Any:
+            if not isinstance(output, dict) or "descriptions" not in output:
+                return output
+            descriptions = output["descriptions"]
+            if not isinstance(descriptions, dict):
+                raise ValueError("output.descriptions must be a mapping")
+            schema = output.get("schema") or {}
+            for key, description in descriptions.items():
+                if not isinstance(key, str) or key not in schema:
+                    raise ValueError(
+                        f"output.descriptions key {key!r} is missing from output.schema"
+                    )
+                if not isinstance(description, str) or not description.strip():
+                    raise ValueError(
+                        f"output.descriptions[{key!r}] must be a non-empty string"
+                    )
+            return output
+
     @classmethod
     def transform_schema(
         cls, schema: dict[str, str], config: dict[str, Any]

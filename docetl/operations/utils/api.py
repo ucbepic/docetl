@@ -935,7 +935,20 @@ class APIWrapper(object):
         Returns:
             str: The response from the LLM.
         """
+        op_config = op_config or {}
         props = {key: convert_val(value) for key, value in output_schema.items()}
+        descriptions = (op_config.get("output") or {}).get("descriptions")
+        if descriptions:
+            fields = props
+            if op_type == "batch map":
+                # convert_val lowercases the names inside the batch's list of objects.
+                fields = props["results"]["items"]["properties"]
+                descriptions = {key.lower(): text for key, text in descriptions.items()}
+            # A parallel map prompt may request only a subset of the output fields.
+            for key, field in fields.items():
+                if key in descriptions:
+                    field["description"] = descriptions[key]
+
         use_tools = True
 
         if (
@@ -1104,7 +1117,6 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
         if self.runner.is_cancelled:
             raise asyncio.CancelledError("Operation was cancelled")
 
-        op_config = op_config or {}
         extra_litellm_kwargs = self._prepare_completion_kwargs(
             model, litellm_completion_kwargs, op_config=op_config
         )

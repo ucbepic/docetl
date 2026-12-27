@@ -545,6 +545,7 @@ Reference anchors:"""
                     "batch map",
                     [{"role": "user", "content": batch_prompt}],
                     operation_config["output"]["schema"],
+                    op_config=operation_config,
                     verbose=operation_config.get("verbose", False),
                     timeout_seconds=operation_config.get("timeout", 120),
                     max_retries_per_timeout=operation_config.get(

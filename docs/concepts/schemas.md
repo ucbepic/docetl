@@ -50,6 +50,27 @@ Schemas are defined in the `output` section of an operator. They support various
     }
     ```
 
+### Describing fields
+
+Use `output.descriptions` to tell the model what an output field means. For
+example, an invoice can contain several amounts and dates:
+
+```yaml
+output:
+  schema:
+    amount: number
+    due_date: string
+    vendor: string
+  descriptions:
+    amount: Total due after taxes and discounts, in USD.
+    due_date: Payment deadline in YYYY-MM-DD format.
+```
+
+Each description must be a non-empty string for a top-level key in
+`output.schema`. You can describe just the fields that need clarification.
+DocETL sends these descriptions with the generated tool parameters or structured
+output schema. They do not add columns or change how values are validated.
+
 ### Complex Schema
 
 === "YAML"

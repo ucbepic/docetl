@@ -1,0 +1,42 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "Is carrot a fruit or a vegetable? Answer in one lowercase word.",
+        "model": "gpt-6-luna",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "send_output",
+            "arguments": "{\"label\":\"vegetable\"}",
+            "id": "call_p6Sc911zbC85h29fqzw83gUR"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 264,
+          "completion_tokens": 18,
+          "total_tokens": 282,
+          "prompt_tokens_details": {
+            "cached_tokens": 0,
+            "cache_write_tokens": 0,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0
+          }
+        }
+      },
+      "metadata": {
+        "systemHash": "d6586a19",
+        "toolsHash": "918279a1",
+        "requestHash": "6e71ff503dc09032"
+      }
+    }
+  ]
+}

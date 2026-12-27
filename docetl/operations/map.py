@@ -7,6 +7,7 @@ import base64
 import copy
 import re
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any, Callable
 
 import requests
@@ -15,6 +16,12 @@ from litellm.utils import ModelResponse
 from pydantic import Field, field_validator, model_validator
 from tqdm import tqdm
 
+from docetl.execution import (
+    SUPPORTED_LITELLM_BATCH_PROVIDERS,
+    ExecutionError,
+    ExecutionPolicy,
+    ExecutionTarget,
+)
 from docetl.operations.base import BaseOperation, Cardinality
 from docetl.operations.code_operations import extract_eval_field_reads
 from docetl.operations.utils import (
@@ -58,6 +65,7 @@ class MapOperation(BaseOperation):
         # Calibration parameters
         calibrate: bool = False
         num_calibration_docs: int = Field(10, gt=0)
+        execution: dict[str, Any] | None = None
 
         @field_validator("batch_prompt")
         def validate_batch_prompt(cls, v):
@@ -112,6 +120,40 @@ class MapOperation(BaseOperation):
                 if self.output and not self.output.get("schema"):
                     raise ValueError("Missing 'schema' in 'output' configuration")
 
+            return self
+
+        @model_validator(mode="after")
+        def validate_execution(self) -> Any:
+            if self.execution is None:
+                return self
+            policy = ExecutionPolicy.from_config(self.execution)
+            if (
+                policy.target is ExecutionTarget.PROVIDER_BATCH
+                and self.execution.get("provider", "openai")
+                not in SUPPORTED_LITELLM_BATCH_PROVIDERS
+            ):
+                raise ValueError(
+                    "LiteLLM batch execution currently supports provider values "
+                    + ", ".join(sorted(SUPPORTED_LITELLM_BATCH_PROVIDERS))
+                )
+            incompatible = [
+                name
+                for name, value in (
+                    ("agent", self.agent),
+                    ("gleaning", self.gleaning),
+                    ("calibrate", self.calibrate),
+                    ("batch_prompt", self.batch_prompt),
+                    ("pdf_url_key", self.pdf_url_key),
+                    # Declared by the filter subclass.
+                    ("cascade", getattr(self, "cascade", None)),
+                )
+                if value
+            ]
+            if incompatible:
+                raise ValueError(
+                    "compiled execution cannot yet be combined with "
+                    + ", ".join(incompatible)
+                )
             return self
 
     def __init__(
@@ -321,6 +363,134 @@ Reference anchors:"""
             )[0].get("calibration_context", "")
         return ""
 
+    def _validate_response(
+        self,
+        response: dict[str, Any] | ModelResponse,
+        item: dict,
+        operation_config: dict[str, Any],
+    ) -> tuple[dict, bool]:
+        """Check one response against the output schema and the validate rules."""
+        output = (
+            self.runner.api.parse_llm_response(
+                response,
+                schema=operation_config["output"]["schema"],
+                manually_fix_errors=self.manually_fix_errors,
+                use_structured_output=(
+                    operation_config.get("output", {}).get("mode")
+                    == OutputMode.STRUCTURED_OUTPUT.value
+                ),
+            )[0]
+            if isinstance(response, ModelResponse)
+            else response
+        )
+        # Type-check output values against schema declarations
+        is_types_valid, _errors = validate_output_types(
+            output, operation_config["output"]["schema"]
+        )
+        if not is_types_valid:
+            return output, False
+
+        for key, value in item.items():
+            if key not in operation_config["output"]["schema"]:
+                output[key] = value
+        return output, self.runner.api.validate_output(
+            operation_config, output, self.console
+        )
+
+    def _execute_compiled(self, input_data: list[dict]) -> tuple[list[dict], float]:
+        """Compile independent row calls and execute the selected physical plan."""
+        if not self._limit_applies_to_inputs() and self.config.get("limit"):
+            raise ValueError(
+                "compiled execution cannot be combined with a filter limit because "
+                "the passing rows are not known until after the plan completes"
+            )
+
+        prepared: list[tuple[dict, str, str]] = []
+        calls: list[dict[str, Any]] = []
+        model = self.config.get("model", self.default_model)
+        for item in input_data:
+            retrieval_context = self._maybe_build_retrieval_context({"input": item})
+            rendered = strict_render(
+                self.config["prompt"],
+                {"input": item, "retrieval_context": retrieval_context},
+            )
+            prompt = (
+                f"Here is some extra context:\n{retrieval_context}\n\n{rendered}"
+                if retrieval_context
+                and "retrieval_context" not in self.config["prompt"]
+                else rendered
+            )
+            prepared.append((item, prompt, retrieval_context))
+            calls.append(
+                {
+                    "model": model,
+                    # Preserve the existing MapOperation call contract; Filter
+                    # inherits this path and currently uses the map system prompt.
+                    "op_type": "map",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "output_schema": self.config["output"]["schema"],
+                    "bypass_cache": self.config.get("bypass_cache", self.bypass_cache),
+                    "litellm_completion_kwargs": self.config.get(
+                        "litellm_completion_kwargs", {}
+                    ),
+                    "op_config": self.config,
+                    "validation_fn": (
+                        partial(
+                            self._validate_response,
+                            item=item,
+                            operation_config=self.config,
+                        )
+                        if self.config.get("validate")
+                        else None
+                    ),
+                }
+            )
+
+        llm_results = self.runner.api.call_llm_compiled(
+            calls,
+            self.config["execution"],
+            num_validation_retries=self.num_retries_on_validate_failure,
+        )
+        structured_mode = (
+            self.config.get("output", {}).get("mode")
+            == OutputMode.STRUCTURED_OUTPUT.value
+        )
+        results: list[dict] = []
+        total_cost = 0.0
+        for (item, prompt, retrieval_context), llm_result in zip(prepared, llm_results):
+            total_cost += llm_result.total_cost
+            if not llm_result.validated or llm_result.response is None:
+                if self.config.get("skip_on_error", False):
+                    self.console.log(
+                        f"[bold red]Compiled request failed in {self.config['name']}; "
+                        "skipping item[/bold red]"
+                    )
+                    continue
+                raise ExecutionError(
+                    f"Batch request failed in operation {self.config['name']!r}"
+                )
+            outputs = self.runner.api.parse_llm_response(
+                llm_result.response,
+                schema=self.config["output"]["schema"],
+                manually_fix_errors=self.manually_fix_errors,
+                use_structured_output=structured_mode,
+            )
+            for parsed in outputs:
+                output = {**item, **parsed}
+                if self.config.get("enable_observability", False):
+                    output[f"_observability_{self.config['name']}"] = {"prompt": prompt}
+                if self.config.get("save_retriever_output", False):
+                    output[f"_{self.config['name']}_retrieved_context"] = (
+                        retrieval_context if retrieval_context else ""
+                    )
+                for key in self.config.get("drop_keys", []):
+                    output.pop(key, None)
+                handled, _ = self._handle_result(output)
+                if handled is not None:
+                    results.append(handled)
+
+        return results, total_cost
+
     def execute(self, input_data: list[dict]) -> tuple[list[dict], float]:
         """
         Executes the map operation on the provided input data.
@@ -390,6 +560,15 @@ Reference anchors:"""
                     f"[bold yellow]Extra context on how to improve consistency failed to generate for map ({operation_config['name']}); continuing with prompt as is.[/bold yellow]"
                 )
 
+        if self.config.get("execution") is not None:
+            if self.status:
+                self.status.stop()
+            try:
+                return self._execute_compiled(input_data)
+            finally:
+                if self.status:
+                    self.status.start()
+
         if self.status:
             self.status.stop()
 
@@ -432,38 +611,6 @@ Reference anchors:"""
                     {"type": "text", "text": prompt},
                 ]
 
-            def validation_fn(response: dict[str, Any] | ModelResponse):
-                structured_mode = (
-                    operation_config.get("output", {}).get("mode")
-                    == OutputMode.STRUCTURED_OUTPUT.value
-                )
-                output = (
-                    self.runner.api.parse_llm_response(
-                        response,
-                        schema=operation_config["output"]["schema"],
-                        manually_fix_errors=self.manually_fix_errors,
-                        use_structured_output=structured_mode,
-                    )[0]
-                    if isinstance(response, ModelResponse)
-                    else response
-                )
-                # Type-check output values against schema declarations
-                is_types_valid, _errors = validate_output_types(
-                    output,
-                    operation_config["output"]["schema"],
-                )
-                if not is_types_valid:
-                    return output, False
-
-                for key, value in item.items():
-                    if key not in operation_config["output"]["schema"]:
-                        output[key] = value
-                if self.runner.api.validate_output(
-                    operation_config, output, self.console
-                ):
-                    return output, True
-                return output, False
-
             if self.runner.is_cancelled:
                 raise asyncio.CancelledError("Operation was cancelled")
             llm_result = self.runner.api.call_llm(
@@ -480,7 +627,9 @@ Reference anchors:"""
                     {
                         "num_retries": self.num_retries_on_validate_failure,
                         "val_rule": operation_config.get("validate", []),
-                        "validation_fn": validation_fn,
+                        "validation_fn": lambda response: self._validate_response(
+                            response, item, operation_config
+                        ),
                     }
                 ),
                 gleaning_config=operation_config.get("gleaning", None),

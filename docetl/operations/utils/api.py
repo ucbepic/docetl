@@ -7,7 +7,9 @@ import os
 import re
 import time
 import uuid
+from dataclasses import replace
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from litellm import (
@@ -18,6 +20,7 @@ from litellm import (
     Timeout,
     completion,
     embedding,
+    get_llm_provider,
 )
 from litellm.types.utils import ChatCompletionMessageToolCall, Function
 from rich import print as rprint
@@ -25,6 +28,16 @@ from rich.console import Console, Group
 from rich.panel import Panel
 from rich.text import Text
 
+from docetl.execution import (
+    SUPPORTED_LITELLM_BATCH_PROVIDERS,
+    ExecutionPolicy,
+    ExecutionTarget,
+    LogicalLLMRequest,
+    PhysicalExecutionPlan,
+    atomic_write,
+    compile_execution_plan,
+    execute_plan,
+)
 from docetl.utils import completion_cost
 
 from .cache import cache, cache_key, freezeargs
@@ -43,6 +56,18 @@ from .validation import (
     safe_eval,
     strict_render,
 )
+
+
+def validation_feedback(output: Any, rules: Any) -> list[dict[str, str]]:
+    """The turns that show a model its rejected output and ask for another."""
+    return [
+        {"role": "assistant", "content": json.dumps(output)},
+        {
+            "role": "user",
+            "content": f"Your output {output} either failed to match my specified schema or failed one or more of the following validation rules: {str(rules)}\n\nPlease try again.",
+        },
+    ]
+
 
 BASIC_MODELS = ["gpt-4o-mini", "gpt-4o"]
 
@@ -429,6 +454,363 @@ class APIWrapper(object):
             op_config=op_config,
         )
 
+    def _build_completion_request(
+        self,
+        model: str,
+        op_type: str,
+        messages: list[dict[str, Any]],
+        output_schema: dict[str, str],
+        litellm_completion_kwargs: dict[str, Any],
+        op_config: dict[str, Any],
+        execution_config: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Build one OpenAI-compatible request body without executing it.
+
+        Batch backends deliberately support the non-agentic, row-local call
+        shape first. Gleaning and agent loops need more than one dependent
+        round and are rejected by ``MapOperation`` before this point.
+        """
+        props = {key: convert_val(value) for key, value in output_schema.items()}
+        output_mode = op_config.get("output", {}).get("mode", OutputMode.TOOLS.value)
+        use_structured_output = output_mode == OutputMode.STRUCTURED_OUTPUT.value
+        use_tools = not (
+            len(props) == 1
+            and next(iter(props.values())).get("type") == "string"
+            and ("sagemaker" in model or is_deepseek_r1(model))
+        )
+
+        persona = self.runner.config.get("system_prompt", {}).get(
+            "persona", "a helpful assistant"
+        )
+        dataset_description = self.runner.config.get("system_prompt", {}).get(
+            "dataset_description", "a collection of unstructured documents"
+        )
+        operation_shape = (
+            "many inputs:one output" if op_type == "reduce" else "one input:one output"
+        )
+        base_prompt = (
+            f"You are a {persona}, helping the user make sense of their data. "
+            f"The dataset description is: {dataset_description}. You will be "
+            f"performing a {op_type} operation ({operation_shape}). You will "
+            "perform the specified task on the provided data, as precisely and "
+            "exhaustively (i.e., high recall) as possible."
+        )
+
+        body: dict[str, Any] = dict(litellm_completion_kwargs)
+        # These configure a LiteLLM client, not an endpoint request body.
+        for client_key in (
+            "api_base",
+            "base_url",
+            "api_key",
+            "custom_llm_provider",
+            "allowed_openai_params",
+        ):
+            body.pop(client_key, None)
+
+        if execution_config.get("mode", "batch") == "direct":
+            body["model"] = model
+        elif execution_config.get("backend", "litellm") == "litellm":
+            normalized_model, provider, _, _ = get_llm_provider(model)
+            configured_provider = execution_config.get("provider", "openai")
+            if provider != configured_provider:
+                raise ValueError(
+                    f"Batch backend provider {configured_provider!r} cannot execute "
+                    f"model {model!r} (LiteLLM provider {provider!r})"
+                )
+            body["model"] = normalized_model
+        else:
+            body["model"] = execution_config.get("model", model)
+
+        system_prompt = base_prompt
+        if use_structured_output:
+            system_prompt += (
+                " Respond with a JSON object that follows the required schema."
+            )
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "structured_output",
+                    "schema": {
+                        "type": "object",
+                        "properties": props,
+                        "required": list(props),
+                        "additionalProperties": False,
+                    },
+                    "strict": True,
+                },
+            }
+        elif use_tools:
+            system_prompt += (
+                " The result should be a structured output that you will send "
+                "back to the user, with the `send_output` function. Do not "
+                "influence your answers too much based on the `send_output` "
+                "function parameter names; just use them to send the result "
+                "back to the user."
+            )
+            parameters: dict[str, Any] = {
+                "type": "object",
+                "properties": props,
+                "required": list(props),
+            }
+            if "gemini" not in model and "claude" not in model:
+                parameters["additionalProperties"] = False
+            tool: dict[str, Any] = {
+                "type": "function",
+                "function": {
+                    "name": "send_output",
+                    "description": "Send output back to the user",
+                    "parameters": parameters,
+                },
+            }
+            if "claude" not in model:
+                tool["additionalProperties"] = False
+                tool["strict"] = True
+            body["tools"] = [tool]
+            body["tool_choice"] = {
+                "type": "function",
+                "function": {"name": "send_output"},
+            }
+        else:
+            system_prompt = base_prompt
+
+        body["messages"] = truncate_messages(
+            [{"role": "system", "content": system_prompt}] + messages,
+            model,
+        )
+        return body
+
+    def call_llm_compiled(
+        self,
+        calls: list[dict[str, Any]],
+        execution_config: dict[str, Any],
+        num_validation_retries: int = 0,
+    ) -> list[LLMResult]:
+        """Compile a list of independent LLM calls and execute them as one plan.
+
+        Outputs that a call's ``validation_fn`` rejects are asked for again, all
+        together, as one more plan per retry.
+        """
+        execution_config = dict(execution_config)
+        policy = ExecutionPolicy.from_config(execution_config)
+        if policy.target is ExecutionTarget.PROVIDER_BATCH:
+            if "provider" not in execution_config and calls:
+                providers = {get_llm_provider(call["model"])[1] for call in calls}
+                if len(providers) != 1:
+                    raise ValueError(
+                        "A provider batch requires models from exactly one "
+                        "LiteLLM provider"
+                    )
+                execution_config["provider"] = providers.pop()
+            if (
+                execution_config.get("provider", "openai")
+                not in SUPPORTED_LITELLM_BATCH_PROVIDERS
+            ):
+                raise ValueError(
+                    "LiteLLM batch execution currently supports provider values "
+                    + ", ".join(sorted(SUPPORTED_LITELLM_BATCH_PROVIDERS))
+                )
+            if calls:
+                # Submit the job where the same op's direct calls would go.
+                execution_config["provider_kwargs"] = {
+                    **endpoint_kwargs(
+                        calls[0]["model"],
+                        calls[0].get("litellm_completion_kwargs") or {},
+                        self.default_lm_api_base,
+                    ),
+                    **(execution_config.get("provider_kwargs") or {}),
+                }
+            policy = replace(policy, config=execution_config)
+        results: list[LLMResult | None] = [None] * len(calls)
+        logical_requests: list[LogicalLLMRequest] = []
+        pending: list[tuple[int, str, str]] = []
+
+        with cache as c:
+            for index, call in enumerate(calls):
+                # Execution policy changes where and when an identical logical
+                # call runs; it must not create a second semantic cache entry.
+                cache_op_config = {
+                    key: value
+                    for key, value in call["op_config"].items()
+                    if key != "execution"
+                }
+                endpoint = endpoint_kwargs(
+                    call["model"],
+                    call.get("litellm_completion_kwargs") or {},
+                    self.default_lm_api_base,
+                )
+                key = cache_key(
+                    call["model"],
+                    call["op_type"],
+                    call["messages"],
+                    call["output_schema"],
+                    None,
+                    self.runner.config.get("system_prompt", {}),
+                    cache_op_config,
+                    api_base=endpoint.get("api_base") or endpoint.get("base_url"),
+                )
+                cached = c.get(key)
+                if cached is not None and not call.get("bypass_cache", False):
+                    results[index] = LLMResult(
+                        response=cached, total_cost=0.0, validated=True
+                    )
+                    continue
+                custom_id = f"request-{index}"
+                logical_requests.append(
+                    LogicalLLMRequest(
+                        request_id=custom_id,
+                        operation_name=call["op_config"].get("name", call["op_type"]),
+                        model=call["model"],
+                        messages=call["messages"],
+                        output_schema=call["output_schema"],
+                        inference_parameters=self._prepare_completion_kwargs(
+                            call["model"],
+                            call.get("litellm_completion_kwargs"),
+                            op_config=call["op_config"],
+                            endpoint=endpoint,
+                        ),
+                        metadata={
+                            "op_type": call["op_type"],
+                            "op_config": call["op_config"],
+                        },
+                    )
+                )
+                pending.append((index, key, call["model"]))
+
+        def compile_plan() -> PhysicalExecutionPlan:
+            return compile_execution_plan(
+                logical_requests,
+                policy,
+                lambda request, selected_policy: self._build_completion_request(
+                    request.model,
+                    request.metadata["op_type"],
+                    request.messages,
+                    request.output_schema,
+                    request.inference_parameters,
+                    request.metadata["op_config"],
+                    selected_policy.config,
+                ),
+            )
+
+        attempts_path = None
+        if policy.target is not ExecutionTarget.DIRECT and any(
+            calls[index].get("validation_fn") for index, _, _ in pending
+        ):
+            # Jobs are replayed from disk. When an earlier run used up its
+            # validation retries, its answers must not be replayed as well.
+            attempts_path = (
+                Path(execution_config.get("work_dir", ".docetl/batches"))
+                / f"attempts-{compile_plan().plan_id}"
+            )
+            if attempts_path.exists():
+                execution_config["_attempt"] = int(attempts_path.read_text())
+                policy = replace(policy, config=execution_config)
+
+        costs = [0.0] * len(calls)
+        accepted: list[tuple[str, ModelResponse]] = []
+        for round_number in range(num_validation_retries + 1):
+            if not logical_requests:
+                break
+            if round_number:
+                self.runner.console.log(
+                    f"[yellow]Asking again for {len(logical_requests)} output(s) that "
+                    f"failed validation (retry {round_number}/"
+                    f"{num_validation_retries})[/yellow]"
+                )
+            effective_target, physical_results = execute_plan(compile_plan())
+            # completion_cost prices synchronous calls. Apply the batch discount
+            # only where it is published and uniform (OpenAI's 50%); self-hosted
+            # vLLM has no per-token price at all.
+            if "cost_multiplier" in execution_config:
+                multiplier = float(execution_config["cost_multiplier"])
+            elif effective_target is ExecutionTarget.VLLM_BATCH:
+                multiplier = 0.0
+            elif (
+                effective_target is ExecutionTarget.PROVIDER_BATCH
+                and execution_config.get("provider", "openai") == "openai"
+            ):
+                multiplier = 0.5
+            else:
+                multiplier = 1.0
+            invalid_requests = []
+            invalid_pending = []
+            for request, (index, key, model), physical_result in zip(
+                logical_requests, pending, physical_results
+            ):
+                if (
+                    physical_result.error is not None
+                    or physical_result.response is None
+                    or (
+                        physical_result.status_code is not None
+                        and not 200 <= physical_result.status_code < 300
+                    )
+                ):
+                    results[index] = LLMResult(
+                        response=None, total_cost=costs[index], validated=False
+                    )
+                    continue
+                response = ModelResponse(**physical_result.response)
+                estimated_cost = completion_cost(response) * multiplier
+                setattr(response, "_completion_cost", estimated_cost)
+                self._track_token_usage(model, response)
+                costs[index] += estimated_cost
+                validation_fn = calls[index].get("validation_fn")
+                if validation_fn is not None:
+                    try:
+                        output, valid = validation_fn(response)
+                    except InvalidOutputError as exc:
+                        output, valid = exc.output, False
+                    if not valid:
+                        results[index] = LLMResult(
+                            response=None, total_cost=costs[index], validated=False
+                        )
+                        invalid_requests.append(
+                            replace(
+                                request,
+                                messages=[
+                                    *request.messages,
+                                    # Names, not addresses, so that a rerun
+                                    # compiles the same retry.
+                                    *validation_feedback(
+                                        output,
+                                        [
+                                            (
+                                                getattr(rule, "__name__", "rule")
+                                                if callable(rule)
+                                                else rule
+                                            )
+                                            for rule in request.metadata["op_config"][
+                                                "validate"
+                                            ]
+                                        ],
+                                    ),
+                                ],
+                            )
+                        )
+                        invalid_pending.append((index, key, model))
+                        continue
+                accepted.append((key, response))
+                results[index] = LLMResult(
+                    response=response, total_cost=costs[index], validated=True
+                )
+            logical_requests, pending = invalid_requests, invalid_pending
+
+        if logical_requests and attempts_path is not None:
+            atomic_write(attempts_path, str(execution_config.get("_attempt", 0) + 1))
+        # Cache only after the last round: a run stopped between rounds then
+        # compiles the same plans again and resumes their jobs.
+        with cache as c:
+            for key, response in accepted:
+                c.set(key, response)
+
+        return [
+            (
+                result
+                if result is not None
+                else LLMResult(response=None, total_cost=0.0, validated=False)
+            )
+            for result in results
+        ]
+
     def _cached_call_llm(
         self,
         cache_key: str,
@@ -695,18 +1077,7 @@ class APIWrapper(object):
                             break
 
                         # Append the validation result to messages
-                        messages.append(
-                            {
-                                "role": "assistant",
-                                "content": json.dumps(parsed_output),
-                            }
-                        )
-                        messages.append(
-                            {
-                                "role": "user",
-                                "content": f"Your output {parsed_output} either failed to match my specified schema or failed one or more of the following validation rules: {str(val_rule)}\n\nPlease try again.",
-                            }
-                        )
+                        messages.extend(validation_feedback(parsed_output, val_rule))
                         self.runner.console.log(
                             f"[bold red]Validation failed:[/bold red] {val_rule}\n"
                             f"\t[yellow]Output:[/yellow] {parsed_output}\n"

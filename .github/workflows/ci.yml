@@ -72,12 +72,28 @@ jobs:
             tests/test_immutability.py
             tests/test_map_calibration_config.py
             tests/test_mypy_check.py
+            tests/test_batch_execution.py
+            tests/test_batch_protocol.py
+            tests/test_batch_recovery.py
+            tests/test_repository_examples.py
           )
           # The decision-model suite is introduced separately in PR #538.
           if [ -f tests/test_decision_models.py ]; then
             TESTS+=(tests/test_decision_models.py)
           fi
           uv run --no-sync pytest -n auto "${TESTS[@]}"
+
+      - name: Start aimock (OpenAI API mock)
+        id: aimock
+        uses: CopilotKit/aimock@v1
+        with:
+          version: "1.62.0"
+          config: tests/fixtures/aimock/aimock.json
+
+      - name: Replay recorded OpenAI responses through compiled execution
+        env:
+          AIMOCK_URL: ${{ steps.aimock.outputs.url }}
+        run: uv run --no-sync pytest tests/test_aimock_execution.py
 
       - name: Run live integration tests
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository

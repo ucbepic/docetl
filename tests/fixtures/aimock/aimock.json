@@ -1,0 +1,4 @@
+{
+  "strict": true,
+  "llm": { "fixtures": "tests/fixtures/aimock/recorded" }
+}

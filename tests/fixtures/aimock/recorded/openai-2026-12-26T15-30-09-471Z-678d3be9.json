@@ -1,0 +1,42 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "Add up the scores of team blue: 2 ",
+        "model": "gpt-6-luna",
+        "turnIndex": 0,
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "name": "send_output",
+            "arguments": "{\"total\":2}",
+            "id": "call_bradjYaOAVOouGRLqLMwJpUR"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 261,
+          "completion_tokens": 17,
+          "total_tokens": 278,
+          "prompt_tokens_details": {
+            "cached_tokens": 0,
+            "cache_write_tokens": 0,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0,
+            "accepted_prediction_tokens": 0,
+            "rejected_prediction_tokens": 0
+          }
+        }
+      },
+      "metadata": {
+        "systemHash": "4b9c4c92",
+        "toolsHash": "f1821623",
+        "requestHash": "187118b069a5c188"
+      }
+    }
+  ]
+}

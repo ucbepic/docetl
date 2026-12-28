@@ -563,7 +563,9 @@ class ReduceOperation(BaseOperation):
             while remaining_items:
                 # Folding phase
                 fold_futures = []
-                for i in range(min(num_parallel_folds, len(remaining_items))):
+                for i in range(num_parallel_folds):
+                    if not remaining_items:
+                        break
                     batch = remaining_items[:fold_batch_size]
                     remaining_items = remaining_items[fold_batch_size:]
                     current_output = fold_results[i] if i < len(fold_results) else None

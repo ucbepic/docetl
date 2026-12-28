@@ -999,7 +999,7 @@ class JoinOptimizer:
             for item in input_data
         ]
 
-        embeddings = []
+        embeddings: list[list[float]] = []
         total_cost = 0
         batch_size = 2000
         for i in range(0, len(texts), batch_size):

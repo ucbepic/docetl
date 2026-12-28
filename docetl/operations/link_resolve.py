@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import numpy as np
 from jinja2 import Template
 from rich.prompt import Confirm
 from sklearn.metrics.pairwise import cosine_similarity
@@ -54,7 +55,6 @@ class LinkResolveOperation(BaseOperation):
         id_key = self.config.get("id_key", "title")
         link_key = self.config.get("link_key", "related_to")
         blocking_threshold = self.config.get("blocking_threshold")
-        blocking_conditions = self.config.get("blocking_conditions", [])
 
         # Note: We don't want to use text-embedding-3-small as it has bad performance on short texts...
         embedding_model = self.config.get("embedding_model", "text-embedding-ada-002")
@@ -76,30 +76,34 @@ class LinkResolveOperation(BaseOperation):
             # inputs).
             return input_data, 0
 
-        if not blocking_threshold and not blocking_conditions:
+        if blocking_threshold is None:
             # Prompt the user for confirmation
             if not Confirm.ask(
-                "[yellow]Warning: No blocking keys or conditions specified. "
+                "[yellow]Warning: No blocking threshold specified. "
                 "This may result in a large number of comparisons. "
-                "We recommend specifying at least one blocking key or condition, or using the optimizer to automatically come up with these. "
+                "We recommend specifying `blocking_threshold`. "
                 "Do you want to continue without blocking?[/yellow]",
             ):
                 raise ValueError("Operation cancelled by user.")
 
-        id_embeddings, id_embedding_cost = get_embeddings_for_clustering(
-            [{"key": value} for value in id_values],
-            {"embedding_model": embedding_model, "embedding_keys": ["key"]},
-            self.runner.api,
-        )
-        link_embeddings, link_embedding_cost = get_embeddings_for_clustering(
-            [{"key": value} for value in to_resolve],
-            {"embedding_model": embedding_model, "embedding_keys": ["key"]},
-            self.runner.api,
-        )
+        total_cost = 0.0
+        if blocking_threshold is None:
+            acceptable = np.ones((len(to_resolve), len(id_values)), dtype=bool)
+        else:
+            id_embeddings, id_embedding_cost = get_embeddings_for_clustering(
+                [{"key": value} for value in id_values],
+                {"embedding_model": embedding_model, "embedding_keys": ["key"]},
+                self.runner.api,
+            )
+            link_embeddings, link_embedding_cost = get_embeddings_for_clustering(
+                [{"key": value} for value in to_resolve],
+                {"embedding_model": embedding_model, "embedding_keys": ["key"]},
+                self.runner.api,
+            )
+            total_cost += id_embedding_cost + link_embedding_cost
 
-        similarity_matrix = cosine_similarity(link_embeddings, id_embeddings)
-
-        acceptable = similarity_matrix >= blocking_threshold
+            similarity_matrix = cosine_similarity(link_embeddings, id_embeddings)
+            acceptable = similarity_matrix >= blocking_threshold
 
         total_possible_comparisons = acceptable.shape[0] * acceptable.shape[1]
         comparisons_saved = total_possible_comparisons - acceptable.sum().sum()
@@ -135,7 +139,6 @@ class LinkResolveOperation(BaseOperation):
                         )
                     )
 
-            total_cost = 0
             pbar = RichLoopBar(
                 range(len(futures)),
                 desc=f"Processing {self.config['name']} (map) on all documents",

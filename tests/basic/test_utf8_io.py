@@ -1,6 +1,7 @@
 import csv
 import json
 
+import yaml
 from rich.console import Console
 
 from docetl.dataset import DataLoader
@@ -96,3 +97,20 @@ def test_checkpoint_store_roundtrips_unicode_utf8(tmp_path):
     with open(batch_path, "r", encoding="utf-8") as fh:
         assert json.load(fh) == records
 
+
+def test_extract_output_from_json_when_last_step_is_an_equijoin(tmp_path):
+    output_path = tmp_path / "output.json"
+    output_path.write_text(json.dumps([{"id": 1, "extra": 2}]), encoding="utf-8")
+    config = {
+        "operations": [
+            {"name": "match", "type": "equijoin", "output": {"schema": {"id": "int"}}}
+        ],
+        "pipeline": {
+            "steps": [{"operations": [{"match": {"left": "a", "right": "b"}}]}],
+            "output": {"path": str(output_path)},
+        },
+    }
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    assert extract_output_from_json(str(config_path)) == [{"id": 1}]

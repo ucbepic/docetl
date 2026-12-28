@@ -261,7 +261,8 @@ class ReduceOperation(BaseOperation):
 
         # Check if we need to group everything into one group
         if reduce_keys == ["_all"] or reduce_keys == "_all":
-            grouped_data = [("_all", input_data)]
+            # Group keys are tuples aligned with self.reduce_keys.
+            grouped_data = [(("_all",), input_data)]
         else:
             # Group the input data by the reduce key(s) while maintaining original order
             def get_group_key(item):

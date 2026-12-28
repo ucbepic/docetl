@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from docetl.operations.code_operations import CodeMapOperation
 
@@ -6,6 +8,32 @@ class MockRunner:
     def __init__(self, config=None):
         self.config = config or {}
         self.console = None
+        self.is_cancelled = False
+
+
+def test_code_map_stops_queued_transforms(mock_runner, sample_docs):
+    processed = []
+
+    def transform(doc):
+        processed.append(doc)
+        mock_runner.is_cancelled = True
+        return {}
+
+    operation = CodeMapOperation(
+        config={
+            "name": "cancel_map",
+            "type": "code_map",
+            "code": transform,
+            "concurrent_thread_count": 1,
+        },
+        runner=mock_runner,
+        default_model="gpt-4o",
+        max_threads=1,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        operation.execute(sample_docs)
+    assert processed == sample_docs[:1]
 
 @pytest.fixture
 def mock_runner():

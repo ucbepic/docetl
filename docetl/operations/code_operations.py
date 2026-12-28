@@ -1,4 +1,5 @@
 import ast
+import asyncio
 import inspect
 import os
 import textwrap
@@ -221,11 +222,19 @@ class CodeMapOperation(_RowWiseCodeTraits, BaseOperation):
 
         transform_fn = resolve_transform(self.config["code"])
 
+        def check_cancelled() -> None:
+            if self.runner.is_cancelled:
+                raise asyncio.CancelledError("Operation was cancelled")
+
+        def transform(doc: dict) -> Any:
+            check_cancelled()
+            return transform_fn(doc)
+
         results = []
         with ThreadPoolExecutor(
             max_workers=self.config.get("concurrent_thread_count", os.cpu_count())
         ) as executor:
-            futures = [executor.submit(transform_fn, doc) for doc in input_data]
+            futures = [executor.submit(transform, doc) for doc in input_data]
             pbar = RichLoopBar(
                 range(len(futures)),
                 desc=f"Processing {self.config['name']} (code_map)",
@@ -233,6 +242,7 @@ class CodeMapOperation(_RowWiseCodeTraits, BaseOperation):
             )
             for i in pbar:
                 result = futures[i].result()
+                check_cancelled()
                 if self.config.get("drop_keys"):
                     result = {
                         k: v

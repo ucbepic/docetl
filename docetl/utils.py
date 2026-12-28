@@ -350,10 +350,10 @@ def count_tokens(text: str, model: str) -> int:
     model_name = model.replace("azure/", "")
     try:
         encoder = tiktoken.encoding_for_model(model_name)
-        return len(encoder.encode(text))
+        return len(encoder.encode(text, disallowed_special=()))
     except Exception:
         encoder = tiktoken.encoding_for_model("gpt-4o")
-        return len(encoder.encode(text))
+        return len(encoder.encode(text, disallowed_special=()))
 
 
 def truncate_sample_data(
@@ -380,7 +380,9 @@ def truncate_sample_data(
                         encoder = tiktoken.encoding_for_model(model)
                     except Exception:
                         encoder = tiktoken.encoding_for_model("gpt-4o")
-                    encoded_value = encoder.encode(str(data[key]))
+                    encoded_value = encoder.encode(
+                        str(data[key]), disallowed_special=()
+                    )
                     tokens_to_keep = remaining_tokens - 20
                     start_tokens = min(tokens_to_keep // 2, field_tokens // 2)
                     end_tokens = min(

@@ -40,7 +40,7 @@ def extract_input_schema(
                 value_str = json.dumps(value, ensure_ascii=False)
             else:
                 value_str = str(value)
-            tokens = encoding.encode(value_str)
+            tokens = encoding.encode(value_str, disallowed_special=())
             return len(tokens)
         except Exception:
             return 0
@@ -127,7 +127,7 @@ def count_tokens_in_data(data, model="gpt-4o"):
         for item in data:
             # Convert the entire item to a JSON string for tokenization
             item_str = json.dumps(item, ensure_ascii=False)
-            tokens = encoding.encode(item_str)
+            tokens = encoding.encode(item_str, disallowed_special=())
             total_tokens += len(tokens)
         return total_tokens
 

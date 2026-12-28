@@ -302,3 +302,46 @@ def test_reduce_persist_intermediates_with_fold_and_merge(
     assert intermediates
     assert all("intermediate" in step for step in intermediates)
 
+
+
+@pytest.mark.parametrize("use_fold", [False, True], ids=["batch", "fold"])
+def test_reduce_drops_group_without_validated_output(runner, monkeypatch, use_fold):
+    """A group whose LLM call never validates (failed validation retries or
+    repeated timeouts) is dropped instead of aborting the whole reduce."""
+    from docetl.operations.utils.llm import LLMResult
+
+    def failing_for_group_b(model, op_type, messages, output_schema, *args, **kwargs):
+        if "group=B" in messages[0]["content"]:
+            return LLMResult(response=None, total_cost=0.0, validated=False)
+        return LLMResult(
+            response={"summary": "ok"}, total_cost=0.01, validated=True
+        )
+
+    monkeypatch.setattr(runner.api, "call_llm", failing_for_group_b)
+
+    config = {
+        "name": "summarize",
+        "type": "reduce",
+        "reduce_key": "group",
+        "prompt": "group={{ reduce_key.group }}: {{ inputs|map(attribute='text')|join(' ') }}",
+        "output": {"schema": {"summary": "string"}},
+    }
+    if use_fold:
+        config["fold_prompt"] = (
+            "group={{ reduce_key.group }}: {{ output.summary }} "
+            "{{ inputs|map(attribute='text')|join(' ') }}"
+        )
+        config["fold_batch_size"] = 1
+    data = [
+        {"group": "A", "text": "a1"},
+        {"group": "B", "text": "b1"},
+        {"group": "A", "text": "a2"},
+        {"group": "B", "text": "b2"},
+    ]
+
+    operation = ReduceOperation(runner, config, "gpt-4o-mini", 4)
+    results, cost = operation.execute(data)
+
+    assert [r["group"] for r in results] == ["A"]
+    assert results[0]["summary"] == "ok"
+    assert results[0]["_counts_prereduce_summarize"] == 2

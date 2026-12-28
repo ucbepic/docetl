@@ -120,7 +120,7 @@ Samples based on distance from a center point in embedding space. Specify the fo
 
 - embedding_keys: A list of keys to use for creating embeddings.
 - std: The number of standard deviations to use as the cutoff for outliers.
-- samples: The number or fraction of samples to consider as outliers.
+- samples: The number or fraction of samples to consider as outliers, counted from the furthest item. For example, with 100 items, `samples: 0.1` returns the 10 furthest items with `keep: true` and the other 90 with `keep: false`. Ties go to the item that comes first in the input. With stratification, the count applies within each group.
 - keep: Whether to keep (true) or remove (false) the outliers. Defaults to false.
 - center: (Optional) A dictionary specifying the center point for distance calculations.
 

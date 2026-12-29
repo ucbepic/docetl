@@ -124,6 +124,15 @@ class GatherOperation(BaseOperation):
             # Sort chunks by their order within the document
             chunks.sort(key=lambda x: x[order_key])
             hierarchy = {}
+            # A bounded context skips most of a long document at each step.
+            # Count characters once, in document order, for those skip markers.
+            offsets = None
+            if peripheral_config and all(
+                isinstance(chunk[content_key], str) for chunk in chunks
+            ):
+                offsets = [0]
+                for chunk in chunks:
+                    offsets.append(offsets[-1] + len(chunk[content_key]))
 
             # Process each chunk with its peripheral context and headers
             for i, chunk in enumerate(chunks):
@@ -140,6 +149,7 @@ class GatherOperation(BaseOperation):
                     main_chunk_end,
                     doc_header_key,
                     header_context=header_context,
+                    offsets=offsets,
                 )
 
                 result = chunk.copy()
@@ -159,6 +169,7 @@ class GatherOperation(BaseOperation):
         main_chunk_end: str,
         doc_header_key: str,
         header_context: str | None = None,
+        offsets: list[int] | None = None,
     ) -> str:
         """
         Render a chunk with its peripheral context and headers.
@@ -173,6 +184,7 @@ class GatherOperation(BaseOperation):
             main_chunk_end (str): String to mark the end of the main chunk.
             doc_header_key (str): The key for the headers in the current chunk.
             header_context (str, optional): Precomputed inherited headers for this chunk.
+            offsets: Prefix lengths of the sorted document's chunk contents.
 
         Returns:
             str: Renderted chunk with context and headers.
@@ -192,10 +204,12 @@ class GatherOperation(BaseOperation):
 
         combined_parts.extend(
             self.process_peripheral_chunks(
-                chunks[:current_index],
+                chunks,
                 peripheral_config.get("previous", {}),
                 content_key,
                 order_key,
+                stop=current_index,
+                offsets=offsets,
             )
         )
         combined_parts.append("--- End Previous Context ---\n")
@@ -214,10 +228,12 @@ class GatherOperation(BaseOperation):
         )
         combined_parts.extend(
             self.process_peripheral_chunks(
-                chunks[current_index + 1 :],
+                chunks,
                 peripheral_config.get("next", {}),
                 content_key,
                 order_key,
+                start=current_index + 1,
+                offsets=offsets,
             )
         )
         combined_parts.append("--- End Next Context ---")
@@ -231,6 +247,10 @@ class GatherOperation(BaseOperation):
         content_key: str,
         order_key: str,
         reverse: bool = False,
+        *,
+        start: int = 0,
+        stop: int | None = None,
+        offsets: list[int] | None = None,
     ) -> list[str]:
         """
         Process peripheral chunks according to the configuration.
@@ -241,62 +261,49 @@ class GatherOperation(BaseOperation):
             content_key (str): Key for the content in each chunk.
             order_key (str): Key for the order of each chunk.
             reverse (bool, optional): Whether to process chunks in reverse order. Defaults to False.
+            start: First chunk in the peripheral range.
+            stop: Exclusive end of the range.
+            offsets: Prefix lengths for the full document, when available.
 
         Returns:
             list[str]: List of processed chunk strings.
         """
+        if stop is None:
+            stop = len(chunks)
         if reverse:
-            chunks = list(reversed(chunks))
+            chunks = chunks[start:stop][::-1]
+            start, stop, offsets = 0, len(chunks), None
+
+        # Head takes precedence where the two requested windows overlap.
+        head_count = max(0, int(config.get("head", {}).get("count", 0)))
+        tail_count = max(0, int(config.get("tail", {}).get("count", 0)))
+        head_end = min(stop, start + head_count)
+        tail_start = max(head_end, stop - tail_count)
 
         processed_parts = []
-        included_chunks = []
-        total_chunks = len(chunks)
-
-        head_config = config.get("head", {})
-        tail_config = config.get("tail", {})
-
-        head_count = int(head_config.get("count", 0))
-        tail_count = int(tail_config.get("count", 0))
-        in_skip = False
-        skip_char_count = 0
-
-        for i, chunk in enumerate(chunks):
-            if i < head_count:
-                section = "head"
-            elif i >= total_chunks - tail_count:
-                section = "tail"
-            elif "middle" in config:
-                section = "middle"
-            else:
-                # Show number of characters skipped
-                skipped_chars = len(chunk[content_key])
-                if not in_skip:
-                    skip_char_count = skipped_chars
-                    in_skip = True
-                else:
-                    skip_char_count += skipped_chars
-
+        for section, first, last in (
+            ("head", start, head_end),
+            ("middle", head_end, tail_start),
+            ("tail", tail_start, stop),
+        ):
+            if first >= last:
+                continue
+            if section == "middle" and section not in config:
+                skipped = (
+                    offsets[last] - offsets[first]
+                    if offsets is not None
+                    else sum(len(chunks[i][content_key]) for i in range(first, last))
+                )
+                processed_parts.append(f"[... {skipped} characters skipped ...]")
                 continue
 
-            if in_skip:
-                processed_parts.append(
-                    f"[... {skip_char_count} characters skipped ...]"
+            key = config.get(section, {}).get("content_key", content_key)
+            suffix = " (Summary)" if key != content_key else ""
+            for i in range(first, last):
+                chunk = chunks[i]
+                processed_parts.extend(
+                    (f"[Chunk {chunk[order_key]}{suffix}]", f"{chunk[key]}")
                 )
-                in_skip = False
-                skip_char_count = 0
-
-            section_config = config.get(section, {})
-            section_content_key = section_config.get("content_key", content_key)
-
-            is_summary = section_content_key != content_key
-            summary_suffix = " (Summary)" if is_summary else ""
-
-            chunk_prefix = f"[Chunk {chunk[order_key]}{summary_suffix}]"
-            processed_parts.extend((chunk_prefix, f"{chunk[section_content_key]}"))
-            included_chunks.append(chunk)
-
-        if in_skip:
-            processed_parts.append(f"[... {skip_char_count} characters skipped ...]")
 
         if reverse:
             processed_parts = list(reversed(processed_parts))

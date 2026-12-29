@@ -45,6 +45,24 @@ def section(text):
     )
 
 
+def test_bounded_context_counts_skipped_characters_once_per_chunk(runner):
+    class CountedText(str):
+        calls = 0
+
+        def __len__(self):
+            CountedText.calls += 1
+            return super().__len__()
+
+    rows = [dict(chunk(i), text=CountedText("茶" * i)) for i in reversed(range(9))]
+    config = {"previous": {"tail": {"count": 1}}, "next": {"head": {"count": 1}}}
+    output, _ = operation(runner, peripheral_chunks=config).execute(rows)
+
+    rendered = output[4]["text_rendered"]
+    assert "[... 3 characters skipped ...]\n[Chunk 3]\n茶茶茶" in rendered
+    assert "[Chunk 5]\n茶茶茶茶茶\n[... 21 characters skipped ...]" in rendered
+    assert CountedText.calls <= len(rows)
+
+
 def test_missing_document_id_does_not_group_unrelated_chunks(runner):
     rows = [chunk(0, [(1, "First")]), chunk(1, doc="second")]
     with pytest.raises(KeyError, match="document_id"):

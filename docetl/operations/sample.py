@@ -503,6 +503,8 @@ class SampleOperation(BaseOperation):
         self, input_data: list[dict], n_samples: int | None = None
     ) -> tuple[list[dict], float]:
         """Sample top items based on embedding similarity to a query."""
+        from sklearn.metrics.pairwise import cosine_similarity
+
         config = self.config.get("method_kwargs", {})
         keys = config["keys"]
         query_template = config["query"]
@@ -531,22 +533,16 @@ class SampleOperation(BaseOperation):
         embeddings, cost = get_embeddings_for_clustering(
             input_data, embedding_config, self.runner.api
         )
-        embeddings = np.array(embeddings)
 
         # Get embedding for query
         query_embedding, query_cost = get_embeddings_for_clustering(
             [{key: query for key in keys}], embedding_config, self.runner.api
         )
         cost += query_cost
-        query_embedding = np.array(query_embedding[0])
 
-        # Calculate cosine similarities
-        # Normalize vectors
-        embeddings_norm = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
-        query_norm = query_embedding / np.linalg.norm(query_embedding)
-
-        # Compute cosine similarity
-        similarities = np.dot(embeddings_norm, query_norm)
+        # Zero vectors score zero. Dividing by their norm produces NaNs
+        # that would sort ahead of real matches in descending order.
+        similarities = cosine_similarity(embeddings, query_embedding)[:, 0]
 
         # Get top N indices
         top_indices = np.argsort(similarities)[-n_samples:][::-1]

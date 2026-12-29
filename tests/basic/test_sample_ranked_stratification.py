@@ -146,6 +146,22 @@ def test_ranked_embedding_selects_most_similar_in_each_group():
     assert [item["id"] for item in result] == [0, 1, 4, 5]
 
 
+@pytest.mark.parametrize("query", [[1.0, 0.0], [0.0, 0.0]])
+def test_ranked_embedding_zero_vectors(monkeypatch, query):
+    op, _ = operation("top_embedding", 2)
+    vectors = {"target": query, "match": [1.0, 0.0], "empty": [0.0, 0.0]}
+
+    def embed(items, config, api):
+        return [vectors[item["text"]] for item in items], 1.0
+
+    monkeypatch.setattr("docetl.operations.sample.get_embeddings_for_clustering", embed)
+    rows = [{"group": "A", "text": text} for text in ("match", "empty")]
+    result, cost = op.execute(rows)
+
+    assert [row["_ranked_score"] for row in result] == [query[0], 0.0]
+    assert cost == 2.0
+
+
 def test_ranked_fts_renders_query_in_each_group_context():
     rows = documents()
     for row in rows:

@@ -302,3 +302,55 @@ def test_reduce_persist_intermediates_with_fold_and_merge(
     assert intermediates
     assert all("intermediate" in step for step in intermediates)
 
+
+
+def test_reduce_fold_and_merge_sends_no_empty_batches(runner, monkeypatch):
+    """When a folding round has fewer batches left than num_parallel_folds, the
+    reduce must not send the leftover folds to the LLM with no inputs."""
+    import re
+    import threading
+
+    from docetl.operations.utils.llm import LLMResult
+
+    calls = []
+    lock = threading.Lock()
+
+    def id_union_call_llm(model, op_type, messages, output_schema, *args, **kwargs):
+        prompt = messages[0]["content"]
+        with lock:
+            calls.append(prompt)
+        ids = sorted({int(i) for i in re.findall(r"#(\d+)", prompt)})
+        return LLMResult(
+            response={"ids": " ".join(f"#{i}" for i in ids)},
+            total_cost=0.0,
+            validated=True,
+        )
+
+    monkeypatch.setattr(runner.api, "call_llm", id_union_call_llm)
+
+    config = {
+        "name": "collect_ids",
+        "type": "reduce",
+        "reduce_key": "_all",
+        "prompt": "Reduce: {{ inputs|map(attribute='id')|join(' ') }}",
+        "fold_prompt": "Fold: {{ output.ids }} | {{ inputs|map(attribute='id')|join(' ') }}",
+        "merge_prompt": "Merge: {% for o in outputs %}{{ o.ids }} {% endfor %}",
+        "output": {"schema": {"ids": "string"}},
+        "fold_batch_size": 10,
+        "merge_batch_size": 2,
+        # Fixed timings give 6 parallel folds per round for 100 items: the
+        # second round has only 4 batches left.
+        "fold_time": 1.0,
+        "merge_time": 1.0,
+    }
+    data = [{"id": f"#{i}"} for i in range(100)]
+
+    operation = ReduceOperation(runner, config, "gpt-4o-mini", 4)
+    results, _ = operation.execute(data)
+
+    empty_calls = [
+        p for p in calls if p.strip() == "Reduce:" or p.rstrip().endswith("|")
+    ]
+    assert empty_calls == []
+    assert len(results) == 1
+    assert results[0]["ids"].split() == [f"#{i}" for i in range(100)]

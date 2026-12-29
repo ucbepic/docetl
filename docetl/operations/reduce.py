@@ -261,7 +261,8 @@ class ReduceOperation(BaseOperation):
 
         # Check if we need to group everything into one group
         if reduce_keys == ["_all"] or reduce_keys == "_all":
-            grouped_data = [("_all", input_data)]
+            # Group keys are tuples aligned with self.reduce_keys.
+            grouped_data = [(("_all",), input_data)]
         else:
             # Group the input data by the reduce key(s) while maintaining original order
             def get_group_key(item):
@@ -562,7 +563,9 @@ class ReduceOperation(BaseOperation):
             while remaining_items:
                 # Folding phase
                 fold_futures = []
-                for i in range(min(num_parallel_folds, len(remaining_items))):
+                for i in range(num_parallel_folds):
+                    if not remaining_items:
+                        break
                     batch = remaining_items[:fold_batch_size]
                     remaining_items = remaining_items[fold_batch_size:]
                     current_output = fold_results[i] if i < len(fold_results) else None

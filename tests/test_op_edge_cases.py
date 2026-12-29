@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from docetl.operations.equijoin import EquijoinOperation
 from docetl.operations.extract import ExtractOperation
 from docetl.operations.link_resolve import LinkResolveOperation
+from docetl.operations.reduce import ReduceOperation
 from docetl.operations.resolve import ResolveOperation
 
 
@@ -34,6 +35,78 @@ def test_link_resolve_noop_when_all_links_canonical():
     out, cost = op.execute(data)
     assert out == data
     assert cost == 0
+
+
+def _link_resolve_with_fake_llm(monkeypatch, embedded, **config):
+    """A link_resolve op whose LLM matches "Aple" to "Apple" at $1 per
+    comparison, and whose embedding calls cost $0.25 each."""
+
+    def fake_embeddings(items, sampling_config, api):
+        embedded.extend(item["key"] for item in items)
+        return [[1.0, 0.0] for _ in items], 0.25
+
+    monkeypatch.setattr(
+        "docetl.operations.link_resolve.get_embeddings_for_clustering",
+        fake_embeddings,
+    )
+
+    def call_llm(messages, **kwargs):
+        is_same = messages[0]["content"] == "Aple = Apple"
+        return SimpleNamespace(response=is_same, total_cost=1.0, validated=True)
+
+    api = SimpleNamespace(
+        call_llm=call_llm,
+        parse_llm_response=lambda response, **kwargs: [{"is_same": response}],
+    )
+    return LinkResolveOperation(
+        SimpleNamespace(config={}, api=api, is_cancelled=False),
+        {
+            "name": "lr",
+            "type": "link_resolve",
+            "id_key": "title",
+            "link_key": "related_to",
+            "comparison_prompt": "{{ link_value }} = {{ id_value }}",
+            **config,
+        },
+        "gpt-4o-mini",
+        max_threads=2,
+    )
+
+
+def test_link_resolve_cost_includes_embeddings(monkeypatch):
+    op = _link_resolve_with_fake_llm(monkeypatch, [], blocking_threshold=0.7)
+
+    out, cost = op.execute(
+        [
+            {"title": "Apple", "related_to": []},
+            {"title": "Banana", "related_to": ["Aple"]},
+        ]
+    )
+
+    assert out[1]["related_to"] == ["Apple"]
+    # 2 comparisons at $1, and 2 embedding calls (ids, links) at $0.25.
+    assert cost == 2.5
+
+
+def test_link_resolve_without_threshold_compares_every_pair(monkeypatch):
+    """Answering yes to "continue without blocking?" must run the operation,
+    with no embeddings: there is no threshold to compare them to."""
+    monkeypatch.setattr(
+        "docetl.operations.link_resolve.Confirm.ask", lambda *args, **kwargs: True
+    )
+    embedded = []
+    op = _link_resolve_with_fake_llm(monkeypatch, embedded)
+
+    out, cost = op.execute(
+        [
+            {"title": "Apple", "related_to": []},
+            {"title": "Banana", "related_to": ["Aple"]},
+        ]
+    )
+
+    assert out[1]["related_to"] == ["Apple"]
+    assert cost == 2.0
+    assert embedded == []
 
 
 def test_equijoin_embedding_fallback_is_an_embedding_model():
@@ -148,3 +221,40 @@ def test_resolve_compares_every_pair_when_a_batch_is_refilled(runner, monkeypatc
     # the third batch is refilled with (c, b), (c, b2) and (b, b2).
     assert ("b", "b2") in compared
     assert len(compared) == len(set(compared))
+
+
+def test_reduce_all_key_uses_group_name_and_persists_intermediates():
+    """``reduce_key: _all`` puts every row in one group. Its group key must line
+    up with ``reduce_keys`` like any other key: no ``"_all": "_"`` value in the
+    prompt context or the output, and persisted intermediates are attached."""
+    prompts = []
+
+    class FoldAPI:
+        def call_llm(self, model, op_type, messages, schema, **kwargs):
+            prompts.append(messages[0]["content"])
+            return SimpleNamespace(
+                response={"summary": "s"}, total_cost=0.0, validated=True
+            )
+
+    runner = SimpleNamespace(config={}, api=FoldAPI(), is_cancelled=False)
+    op = ReduceOperation(
+        runner,
+        {
+            "name": "r",
+            "type": "reduce",
+            "reduce_key": "_all",
+            "prompt": "{{ reduce_key }} {{ inputs }}",
+            "fold_prompt": "{{ reduce_key }} {{ output }} {{ inputs }}",
+            "fold_batch_size": 1,
+            "output": {"schema": {"summary": "string"}},
+            "persist_intermediates": True,
+        },
+        "gpt-4o-mini",
+        max_threads=2,
+    )
+    out, _ = op.execute([{"t": 1}, {"t": 2}, {"t": 3}])
+
+    assert len(out) == 1
+    assert out[0]["_all"] == "_all"
+    assert len(out[0]["_r_intermediates"]) == 3
+    assert all(p.startswith("{'_all': '_all'}") for p in prompts), prompts

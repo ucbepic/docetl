@@ -185,6 +185,8 @@ class MOARSearch:
         for model in self.available_models:
             new_yaml_file = deepcopy(self.root.parsed_yaml)
             new_yaml_file["default_model"] = model
+            # A cached call costs $0, so a model the user already ran would look free.
+            new_yaml_file["bypass_cache"] = True
             patch_sample_dataset_path(new_yaml_file, self.sample_dataset_path)
             if self.output_dir:
                 original_filename = os.path.basename(

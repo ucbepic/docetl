@@ -1426,7 +1426,8 @@ def yaml_to_python(yaml_path: str) -> str:
 
 def _read_file_frame(path: str, parsing: list[dict[str, str]] | None) -> Frame:
     """Create a Frame over a file dataset (format dispatched by extension)."""
-    name = os.path.splitext(os.path.basename(path))[0]
+    # normpath drops a trailing slash; an empty name would mean "no dataset".
+    name = os.path.splitext(os.path.basename(os.path.normpath(path)))[0] or "data"
     ds: dict[str, Any] = {"type": "file", "path": path}
     if parsing:
         ds["parsing"] = parsing

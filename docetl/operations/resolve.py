@@ -581,6 +581,19 @@ class ResolveOperation(BaseOperation, CascadeMixin):
         # Initialize clusters with all indices
         clusters = [{i} for i in range(len(input_data))]
         cluster_map = {i: i for i in range(len(input_data))}
+        # For each cluster root, the roots of the clusters it was already compared to
+        compared_roots: dict[int, set[int]] = {i: set() for i in range(len(input_data))}
+
+        def absorb_cluster(root1: int, root2: int) -> None:
+            """Move the cluster of root2, and what is known about it, into root1."""
+            clusters[root1] |= clusters[root2]
+            cluster_map[root2] = root1
+            clusters[root2] = set()
+            for other in compared_roots.pop(root2):
+                compared_roots[other].discard(root2)
+                if other != root1:
+                    compared_roots[other].add(root1)
+                    compared_roots[root1].add(other)
 
         # Modified merge_clusters to handle all indices with the same value
 
@@ -591,9 +604,7 @@ class ResolveOperation(BaseOperation, CascadeMixin):
             if root1 != root2:
                 if len(clusters[root1]) < len(clusters[root2]):
                     root1, root2 = root2, root1
-                clusters[root1] |= clusters[root2]
-                cluster_map[root2] = root1
-                clusters[root2] = set()
+                absorb_cluster(root1, root2)
 
                 # Also merge all other indices that share the same values
                 key1 = tuple(str(input_data[item1].get(k, "")) for k in blocking_keys)
@@ -604,17 +615,29 @@ class ResolveOperation(BaseOperation, CascadeMixin):
                     if idx != item1:
                         root_idx = find_cluster(idx, cluster_map)
                         if root_idx != root1:
-                            clusters[root1] |= clusters[root_idx]
-                            cluster_map[root_idx] = root1
-                            clusters[root_idx] = set()
+                            absorb_cluster(root1, root_idx)
 
                 for idx in value_to_indices.get(key2, []):
                     if idx != item2:
                         root_idx = find_cluster(idx, cluster_map)
                         if root_idx != root1:
-                            clusters[root1] |= clusters[root_idx]
-                            cluster_map[root_idx] = root1
-                            clusters[root_idx] = set()
+                            absorb_cluster(root1, root_idx)
+
+        def claim_for_comparison(pair: tuple[int, int]) -> bool:
+            """Return whether the pair still has to be compared, and if so record
+            its two clusters as compared.
+
+            The answer is already known when both items are in the same cluster,
+            or when another pair of items from the same two clusters was compared.
+            An item that is no longer a cluster root is not enough to skip a pair:
+            blocking may have left out the pair that has the root in its place."""
+            root1 = find_cluster(pair[0], cluster_map)
+            root2 = find_cluster(pair[1], cluster_map)
+            if root1 == root2 or root2 in compared_roots[root1]:
+                return False
+            compared_roots[root1].add(root2)
+            compared_roots[root2].add(root1)
+            return True
 
         # Compute an auto-batch size based on the number of comparisons
         def auto_batch() -> int:
@@ -673,12 +696,7 @@ class ResolveOperation(BaseOperation, CascadeMixin):
             batch_end = last_processed + batch_size
             batch = blocked_pairs[last_processed:batch_end]
             # Filter pairs for the initial batch
-            better_batch = [
-                pair
-                for pair in batch
-                if find_cluster(pair[0], cluster_map) == pair[0]
-                and find_cluster(pair[1], cluster_map) == pair[1]
-            ]
+            better_batch = [pair for pair in batch if claim_for_comparison(pair)]
 
             # Expand better_batch if it doesn’t reach batch_size. Take one
             # pair at a time, so that no pair past the end of the batch is
@@ -686,10 +704,7 @@ class ResolveOperation(BaseOperation, CascadeMixin):
             while len(better_batch) < batch_size and batch_end < len(blocked_pairs):
                 pair = blocked_pairs[batch_end]
                 batch_end += 1
-                if (
-                    find_cluster(pair[0], cluster_map) == pair[0]
-                    and find_cluster(pair[1], cluster_map) == pair[1]
-                ):
+                if claim_for_comparison(pair):
                     better_batch.append(pair)
             last_processed = batch_end
             with ThreadPoolExecutor(max_workers=self.max_threads) as executor:

@@ -161,7 +161,7 @@ After determining eligible pairs, the Resolve operation groups similar items wit
 4. **Comparison**: For each batch:
    a. An LLM performs pairwise comparisons to determine if items match.
    b. Matching pairs trigger a `merge_clusters` operation to combine their clusters.
-5. **Iteration**: Steps 3-4 repeat until all pairs are compared.
+5. **Iteration**: Steps 3-4 repeat until all pairs are compared. A pair is skipped when its answer is already known: both items are in the same cluster, or another pair from the same two clusters was already compared.
 6. **Result Collection**: All non-empty clusters are collected as the final result.
 
 !!! note "Efficiency"

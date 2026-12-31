@@ -258,3 +258,79 @@ def test_reduce_all_key_uses_group_name_and_persists_intermediates():
     assert out[0]["_all"] == "_all"
     assert len(out[0]["_r_intermediates"]) == 3
     assert all(p.startswith("{'_all': '_all'}") for p in prompts), prompts
+
+
+def _run_resolve(runner, monkeypatch, names, entity_of, **config):
+    """Run resolve with a comparison that is always right. Returns the pairs
+    that were compared and the clusters that were sent to be resolved."""
+    op = ResolveOperation(
+        runner,
+        {
+            "name": "r",
+            "type": "resolve",
+            "comparison_prompt": "{{ input1.name }} vs {{ input2.name }}",
+            "resolution_prompt": "{% for i in inputs %}{{ i.name }}|{% endfor %}",
+            "output": {"schema": {"name": "string"}},
+            "blocking_keys": ["id"],
+            "compare_batch_size": 1,
+            **config,
+        },
+        "gpt-4o-mini",
+        max_threads=2,
+    )
+    compared, clusters = [], []
+
+    def fake_compare_pair(prompt, model, item1, item2, *args, **kwargs):
+        compared.append((item1["name"], item2["name"]))
+        return entity_of[item1["name"]] == entity_of[item2["name"]], 0.0, ""
+
+    def fake_call_llm(model, op_type, messages, *args, **kwargs):
+        clusters.append(set(messages[0]["content"].strip("|").split("|")))
+        return SimpleNamespace(response=None, total_cost=0.0, validated=False)
+
+    monkeypatch.setattr(op, "compare_pair", fake_compare_pair)
+    monkeypatch.setattr(runner.api, "call_llm", fake_call_llm)
+    op.execute([{"id": i, "name": name} for i, name in enumerate(names)])
+    return compared, clusters
+
+
+def test_resolve_compares_pair_of_merged_item_when_root_pair_is_not_blocked(
+    runner, monkeypatch
+):
+    """Blocking proposes (Bob Smith, Robert Smith) and (Robert Smith, Robert
+    Smyth), but not (Bob Smith, Robert Smyth). The first match merges Robert
+    Smith into Bob Smith's cluster, and the second pair must still be compared."""
+    names = ["Bob Smith", "Robert Smith", "Robert Smyth"]
+
+    compared, clusters = _run_resolve(
+        runner,
+        monkeypatch,
+        names,
+        dict.fromkeys(names, "same person"),
+        blocking_conditions=[
+            "input1['name'].split()[0] == input2['name'].split()[0]",
+            "input1['name'].split()[1] == input2['name'].split()[1]",
+        ],
+    )
+
+    assert compared == [
+        ("Bob Smith", "Robert Smith"),
+        ("Robert Smith", "Robert Smyth"),
+    ]
+    assert clusters == [set(names)]
+
+
+def test_resolve_compares_two_clusters_only_once(runner, monkeypatch):
+    """Without blocking, once a and a2 are merged and a was found different
+    from b, the pairs (a2, b) and (a2, b2) have a known answer."""
+    entity_of = {"a": "A", "a2": "A", "b": "B", "b2": "B"}
+
+    compared, clusters = _run_resolve(
+        runner, monkeypatch, ["a", "a2", "b", "b2"], entity_of
+    )
+
+    assert compared == [("a", "a2"), ("a", "b"), ("a", "b2"), ("b", "b2")]
+    assert {frozenset(c) for c in clusters} == {
+        frozenset({"a", "a2"}),
+        frozenset({"b", "b2"}),
+    }

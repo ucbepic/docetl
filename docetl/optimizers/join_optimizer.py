@@ -999,7 +999,7 @@ class JoinOptimizer:
             for item in input_data
         ]
 
-        embeddings = []
+        embeddings: list[list[float]] = []
         total_cost = 0
         batch_size = 2000
         for i in range(0, len(texts), batch_size):
@@ -1011,11 +1011,14 @@ class JoinOptimizer:
                 model=self.op_config.get("embedding_model", "text-embedding-3-small"),
                 input=batch,
             )
-            embeddings.extend([data["embedding"] for data in response["data"]])
+            if len(response["data"]) != len(batch):
+                raise ValueError(
+                    f"Expected {len(batch)} embeddings for batch {i // batch_size + 1}, "
+                    f"got {len(response['data'])}"
+                )
+            embeddings.extend(data["embedding"] for data in response["data"])
             total_cost += completion_cost(response)
-        embeddings = [data["embedding"] for data in response["data"]]
-        cost = completion_cost(response)
-        return embeddings, keys, cost
+        return embeddings, keys, total_cost
 
     def _calculate_cosine_similarities(
         self, embeddings: list[list[float]]

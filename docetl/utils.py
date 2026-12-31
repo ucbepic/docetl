@@ -350,10 +350,10 @@ def count_tokens(text: str, model: str) -> int:
     model_name = model.replace("azure/", "")
     try:
         encoder = tiktoken.encoding_for_model(model_name)
-        return len(encoder.encode(text))
+        return len(encoder.encode(text, disallowed_special=()))
     except Exception:
         encoder = tiktoken.encoding_for_model("gpt-4o")
-        return len(encoder.encode(text))
+        return len(encoder.encode(text, disallowed_special=()))
 
 
 def truncate_sample_data(
@@ -380,7 +380,9 @@ def truncate_sample_data(
                         encoder = tiktoken.encoding_for_model(model)
                     except Exception:
                         encoder = tiktoken.encoding_for_model("gpt-4o")
-                    encoded_value = encoder.encode(str(data[key]))
+                    encoded_value = encoder.encode(
+                        str(data[key]), disallowed_special=()
+                    )
                     tokens_to_keep = remaining_tokens - 20
                     start_tokens = min(tokens_to_keep // 2, field_tokens // 2)
                     end_tokens = min(
@@ -462,7 +464,7 @@ def extract_output_from_json(yaml_file_path, json_output_path=None):
     if not last_step_operations:
         raise ValueError("No operations found in the last pipeline step")
 
-    last_operation_name = last_step_operations[-1]
+    last_operation_name = op_ref_name(last_step_operations[-1])
     operations = config.get("operations", [])
     last_operation = None
     for op in operations:

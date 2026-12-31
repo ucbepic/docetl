@@ -325,13 +325,25 @@ async def read_file_page(path: str, page: int = 0, chunk_size: int = 500000):
 
         with file_path.open("rb") as f:
             f.seek(start)
-            content = f.read(chunk_size).decode("utf-8")
+            data = f.read(chunk_size)
+            end = len(data)
+            # Up to 3 more bytes complete a character cut by the page boundary
+            data += f.read(3)
+
+        # A character belongs to the page that holds its first byte. All other
+        # bytes of a UTF-8 character have the form 0b10xxxxxx.
+        while end < len(data) and data[end] & 0xC0 == 0x80:
+            end += 1
+        begin = 0
+        while start and begin < end and data[begin] & 0xC0 == 0x80:
+            begin += 1
+        content = data[begin:end].decode("utf-8")
 
         return {
             "content": content,
             "totalSize": file_size,
             "page": page,
-            "hasMore": start + len(content) < file_size,
+            "hasMore": start + end < file_size,
         }
     except HTTPException:
         raise

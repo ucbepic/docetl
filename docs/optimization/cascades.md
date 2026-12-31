@@ -1,8 +1,8 @@
 # Model Cascades with BARGAIN
 
-Three DocETL operators issue an LLM call whose output is a single **binary**
-value: `filter` (keep/drop), and `resolve` / `equijoin` (match/no-match on
-candidate pairs). For these, a cheap "proxy" model is usually right, and only
+Some DocETL operators issue an LLM call whose output is a single **label**:
+`filter` (keep/drop), `resolve` / `equijoin` (match/no-match on candidate pairs),
+and `map` with one enum output (a category). For these, a cheap "proxy" model is usually right, and only
 the hard cases need the expensive "oracle" (the operator's existing `model` or
 `comparison_model`).
 
@@ -177,7 +177,7 @@ By default, the rendered operation prompt is passed as `state`. For cleaner sepa
 
 | Guarantee | What it means | Best for | BARGAIN procedure |
 |---|---|---|---|
-| `accuracy` | Output matches the oracle on ≥ `target` fraction of items | Any binary operator | BARGAIN_A |
+| `accuracy` | Output matches the oracle on ≥ `target` fraction of items | `map` with an enum; any binary operator | BARGAIN_A |
 | `precision` | Of items returned positive, ≥ `target` are truly positive | `resolve` / `equijoin` (don't over-merge) | BARGAIN_P |
 | `recall` | Of truly-positive items, ≥ `target` are returned | `filter` (don't drop relevant docs) | BARGAIN_R |
 | `precision+recall` | Both precision and recall ≥ `target`, jointly | When neither error direction is acceptable | BARGAIN_PR |
@@ -222,7 +222,7 @@ is ignored).
     ```
 
 When `guarantee` is omitted, the operator's natural default applies:
-`filter` → `recall`, `resolve` / `equijoin` → `precision`. Quality is always
+`filter` → `recall`, `map` → `accuracy`, `resolve` / `equijoin` → `precision`. Quality is always
 measured against the oracle's answers, treated as ground truth.
 
 If the oracle sample is too small to certify the `target` at the chosen
@@ -260,6 +260,48 @@ unchanged.
     )
     ```
 
+### map with an enum output
+
+A map whose output schema is exactly one `enum[...]` can run as a cascade. The
+proxy picks one label from the menu, and BARGAIN learns how confident it must be.
+Every row is kept and gets a label.
+
+=== "YAML"
+
+    ```yaml
+    - name: triage
+      type: map
+      model: gpt-4o
+      prompt: "What is this support ticket about? {{ input.text }}"
+      output: { schema: { topic: "enum[billing, bug, feature request, other]" } }
+      cascade: { proxy_model: gpt-4o-mini, target: 0.95 }    # guarantee=accuracy
+    ```
+
+=== "Python"
+
+    ```python
+    pipeline = pipeline.map(
+        name="triage",
+        model="gpt-4o",
+        prompt="What is this support ticket about? {{ input.text }}",
+        output={"schema": {"topic": "enum[billing, bug, feature request, other]"}},
+        cascade={"proxy_model": "gpt-4o-mini", "target": 0.95},  # guarantee=accuracy
+    )
+    ```
+
+- `accuracy` is the only guarantee: precision and recall need a positive class. It
+  covers all rows together, so a rare label can do worse than `target`.
+- The enum needs 2 to 9 labels, because the proxy answers with a single digit.
+- The proxy must be a chat model. The embedding and decision proxies answer yes/no
+  questions only.
+- `label_budget` does not apply. As many rows go to the oracle as the target needs.
+- If the oracle answers with something outside the enum, it is asked again
+  `num_retries_on_validate_failure` times. Then the run stops, because the guarantee
+  needs a label for every row. An oracle call that times out stops the run, too.
+- Options that the cascade path does not honor are rejected at config validation:
+  `agent`, `batch_prompt`, `calibrate`, `enable_observability`,
+  `flush_partial_results`, `gleaning`, `manually_fix_errors`, `optimize`, `output.n`, `pdf_url_key`, `retriever`, `skip_on_error` and `validate`.
+
 ## Reading the output
 
 While the operator runs, the cascade logs what it did:
@@ -286,8 +328,8 @@ model calls. Set `bypass_cache: true` to force recomputation.
 
 ## Limitations
 
-- **Binary predictions only** — `filter`, `resolve`, `equijoin`. Multiclass
-  (`map` with enum) is not supported.
+- **One label per item** — `filter`, `resolve`, `equijoin`, and `map` with a single
+  enum output. A map with other outputs is not supported.
 - Chat-model proxies score via **single-token logprobs**, so the provider
   must return logprobs (a clear error is raised otherwise). Embedding-model
   proxies don't have this requirement.

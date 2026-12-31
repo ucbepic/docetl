@@ -1,7 +1,7 @@
-"""Shared plumbing for running a binary model cascade inside an operator.
+"""Shared plumbing for running a model cascade inside an operator.
 
 The statistical engine lives in ``cascade.py``; this module provides the
-operator-facing pieces reused by filter / resolve / equijoin:
+operator-facing pieces reused by filter / map / resolve / equijoin:
 
 - :class:`CascadeConfig` -- the opt-in ``cascade:`` config block.
 - :class:`CascadeMixin` -- builds the proxy/oracle adapters around an
@@ -9,20 +9,24 @@ operator-facing pieces reused by filter / resolve / equijoin:
 
 An operator supplies only: how to enumerate items, how to render an item's
 prompt, the candidate label set, and an oracle callable. The guarantee default
-is operator-dependent (filter->recall, resolve/equijoin->precision) and is
-passed in at call time. Only binary predictions are supported (accuracy,
-precision, recall guarantees via BARGAIN).
+is operator-dependent (filter->recall, map->accuracy,
+resolve/equijoin->precision) and is passed in at call time. Binary predictions
+support the accuracy, precision and recall guarantees via BARGAIN; map with an
+enum output has no positive class and supports accuracy only.
 """
 
+import asyncio
 import hashlib
 import json
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
+from litellm.utils import ModelResponse
 from pydantic import BaseModel, Field, model_validator
 
 from docetl.operations.utils.api import (
     DEFAULT_DECISION_NOUL_INSTRUCTIONS,
+    OutputMode,
     decision_noul_options,
     endpoint_kwargs,
     is_decision_model,
@@ -40,6 +44,7 @@ _PROXY_MODES = ("auto", "logprob", "embedding", "decision")
 # Default guarantee when the cascade block omits ``guarantee`` (per operator).
 CASCADE_DEFAULT_GUARANTEE: dict[str, str] = {
     "filter": "recall",
+    "map": "accuracy",
     "resolve": "precision",
     "equijoin": "precision",
 }
@@ -369,7 +374,9 @@ class _CascadeProgress:
             if not self._oracle_started:
                 self._oracle_started = True
                 label = f"oracle ({self.oracle_model})"
-                oracle_total = min(self.n_items, self.label_budget)
+                oracle_total = self.n_items
+                if self.guarantee != "accuracy":
+                    oracle_total = min(oracle_total, self.label_budget)
                 if self._tracker is not None:
                     self._tracker.freeze_grid()
                     info = {
@@ -417,11 +424,16 @@ class _CascadeProgress:
 
 
 class CascadeMixin:
-    """Mixin giving an operation a ``_run_binary_cascade`` helper.
+    """Mixin giving an operation a ``_run_cascade`` helper.
 
     Relies on attributes provided by ``BaseOperation``: ``self.config``,
     ``self.runner`` (with ``.api``), and ``self.console``.
     """
+
+    config: dict[str, Any]
+    runner: Any
+    bypass_cache: bool
+    num_retries_on_validate_failure: int
 
     def _oracle_model_name(self) -> str:
         """The oracle model name, checking comparison_model (resolve/equijoin) first."""
@@ -502,6 +514,7 @@ class CascadeMixin:
         proxy_scores: list[float] | None = None,
         escalated: list[bool] | None = None,
         proxy_labels: list | None = None,
+        is_binary: bool = True,
     ) -> None:
         """Log a cost/escalation summary and stash stats for programmatic use."""
         self.cascade_stats = stats
@@ -539,7 +552,7 @@ class CascadeMixin:
                 info["item_proxy_scores"] = proxy_scores
             if proxy_labels is not None:
                 info["item_proxy_labels"] = proxy_labels
-            info["is_binary"] = True
+            info["is_binary"] = is_binary
             tracker.set_cascade_info(info)
 
         name = self.config.get("name", "?")
@@ -610,6 +623,7 @@ class CascadeMixin:
         oracle_cost: float,
         proxy_scores: "list[float] | None" = None,
         proxy_labels: "list | None" = None,
+        is_binary: bool = True,
     ) -> "tuple[Any, float]":
         """Report a finished cascade and persist it — the one place that
         knows the cache-tuple shape."""
@@ -624,6 +638,7 @@ class CascadeMixin:
             proxy_scores=proxy_scores,
             escalated=result.escalated,
             proxy_labels=proxy_labels,
+            is_binary=is_binary,
         )
         with cache as c:
             c.set(
@@ -635,12 +650,63 @@ class CascadeMixin:
                     oracle_cost,
                     proxy_scores,
                     proxy_labels,
-                    True,
+                    is_binary,
                 ),
             )
         return result, total
 
-    def _run_binary_cascade(
+    def _call_oracle(
+        self,
+        op_type: str,
+        model: str,
+        messages: list[dict[str, str]],
+        is_valid: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> "tuple[dict[str, Any], float]":
+        """The operation's own full-quality call for one item, as
+        ``(parsed output, cost)``. An output that is not valid is asked for again
+        ``num_retries_on_validate_failure`` times."""
+        if self.runner.is_cancelled:
+            raise asyncio.CancelledError("Operation was cancelled")
+        output = self.config["output"]
+
+        def parse(response: Any) -> dict[str, Any]:
+            if isinstance(response, ModelResponse):
+                response = self.runner.api.parse_llm_response(
+                    response,
+                    schema=output["schema"],
+                    use_structured_output=output.get("mode")
+                    == OutputMode.STRUCTURED_OUTPUT.value,
+                )[0]
+            if response is None:
+                raise ValueError(f"The cascade oracle {model} did not answer in time")
+            return dict(response)
+
+        def validation_fn(response: Any) -> "tuple[dict[str, Any], bool]":
+            parsed = parse(response)
+            return parsed, is_valid is None or is_valid(parsed)
+
+        llm_result = self.runner.api.call_llm(
+            model,
+            op_type,
+            messages,
+            output["schema"],
+            timeout_seconds=self.config.get("timeout", 120),
+            max_retries_per_timeout=self.config.get("max_retries_per_timeout", 2),
+            bypass_cache=self.config.get("bypass_cache", self.bypass_cache),
+            litellm_completion_kwargs=self.config.get("litellm_completion_kwargs", {}),
+            op_config=self.config,
+            validation_config=(
+                None
+                if is_valid is None
+                else {
+                    "num_retries": self.num_retries_on_validate_failure,
+                    "validation_fn": validation_fn,
+                }
+            ),
+        )
+        return parse(llm_result.response), llm_result.total_cost
+
+    def _run_cascade(
         self,
         *,
         items: list,
@@ -664,6 +730,7 @@ class CascadeMixin:
                 existing full-quality call.
             default_guarantee: applied when the config omits ``guarantee``.
             positive_label / negative_label: label space for precision/recall.
+                ``positive_label=None`` for more than two labels (accuracy only).
             op_label: short string for the summary log line.
         """
         # Imported lazily so numpy is only required when a cascade actually runs.
@@ -680,7 +747,7 @@ class CascadeMixin:
             with cache as c:
                 cached = c.get(key)
             if cached is not None:
-                result, total_cost, pc, oc, pscores, plabels, _ = cached
+                result, total_cost, pc, oc, pscores, plabels, is_binary = cached
                 self._report_cascade(
                     op_label,
                     result.stats,
@@ -691,6 +758,7 @@ class CascadeMixin:
                     proxy_scores=pscores,
                     escalated=result.escalated,
                     proxy_labels=plabels,
+                    is_binary=is_binary,
                 )
                 return result, total_cost
 
@@ -794,7 +862,7 @@ class CascadeMixin:
                     lbl, prob, c = self.runner.api._classify_with_logprob_with_cost(
                         spec.proxy_model, msgs, proxy_labels
                     )
-                    p_pos = prob if lbl == positive_label else (1.0 - prob)
+                    p_pos = prob if positive_label in (None, lbl) else (1.0 - prob)
                 with _lock:
                     cost["proxy"] += c
                     proxy_labels_live.append(lbl)
@@ -814,7 +882,7 @@ class CascadeMixin:
                 spec,
                 proxy_predict,
                 _oracle,
-                max_threads=self.max_threads,
+                max_threads=getattr(self, "max_batch_size", None) or self.max_threads,
             )
             result = cascade.run(items)
         finally:
@@ -827,7 +895,8 @@ class CascadeMixin:
             proxy_cost=cost["proxy"],
             oracle_cost=cost["oracle"],
             proxy_scores=cascade.proxy_scores,
-            proxy_labels=proxy_labels_live,
+            proxy_labels=cascade.proxy_labels or proxy_labels_live,
+            is_binary=positive_label is not None,
         )
 
     def _run_embedding_binary_cascade(

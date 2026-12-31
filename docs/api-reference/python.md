@@ -106,6 +106,7 @@ frame.map(
 | `max_batch_size` | `int` | `None` | Batch size for batch processing |
 | `batch_prompt` | `str` | `None` | Jinja2 template for batch mode |
 | `retriever` | `Retriever` | `None` | Retriever for context augmentation |
+| `cascade` | `dict` | `None` | [Model cascade](../optimization/cascades.md#map-with-an-enum-output), for one enum output |
 | `optimize` | `bool` | `None` | Mark for optimization |
 | `limit` | `int` | `None` | Max documents to process |
 
@@ -128,7 +129,7 @@ frame.filter(
 | `validate` | `list[str \| callable]` | `None` | Validators: expression strings or callables over the output dict |
 | `agent` | `docetl.Agent` | `None` | Tool-equipped agent using the OpenAI Agents SDK |
 | `retriever` | `Retriever` | `None` | Retriever for context augmentation |
-| `cascade` | `dict` | `None` | [Model cascade](../optimization/cascades.md): run a cheap proxy (chat or embedding model) on all items and escalate only uncertain ones, with a statistical guarantee. Also available on `resolve` and `equijoin`. |
+| `cascade` | `dict` | `None` | [Model cascade](../optimization/cascades.md): run a cheap proxy (chat or embedding model) on all items and escalate only uncertain ones, with a statistical guarantee. Also available on `resolve`, `equijoin`, and a `map` with one enum output. |
 
 ```python
 frame.filter(

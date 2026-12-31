@@ -193,6 +193,7 @@ flowchart LR
 | `calibrate` | Improve consistency across documents by using sample data as reference anchors. | False                          |
 | `num_calibration_docs` | Number of documents to use sample and generate outputs for, for calibration. | 10                          |
 | `retriever` | Name of a retriever to use for RAG. See [Retrievers](../retrievers.md). | None                          |
+| `cascade` | Model cascade config to label rows with a cheap model where it is confident (one enum output only, see [below](#model-cascade-cost-reduction)) | None                          |
 | `save_retriever_output` | If true, saves the retrieved context to `_<operation_name>_retrieved_context` in the output. | False                          |
 
 Note: If `drop_keys` is specified, `prompt` and `output` become optional parameters.
@@ -471,6 +472,44 @@ See the [Python API reference](../api-reference/python.md#tool-equipped-mapfilte
 for the full API and the
 [Tool-Equipped Agents tutorial](../examples/tool-equipped-research-agents.md) for
 a map/reduce example with web search, hosted shell, and specialist subagents.
+
+### Model Cascade (cost reduction)
+
+When a map sorts rows into categories, that is, when its output is **one enum**, a
+`cascade` block lets a cheap proxy model label every row first. Rows where the
+proxy is not confident enough go to the operation's `model` (the oracle). With
+probability `1 - delta`, at least `target` of the rows get the label that the
+oracle would have given.
+
+=== "YAML"
+
+    ```yaml
+    - name: triage
+      type: map
+      model: gpt-4o
+      prompt: "What is this support ticket about? {{ input.text }}"
+      output: { schema: { topic: "enum[billing, bug, feature request, other]" } }
+      cascade:
+        proxy_model: gpt-4o-mini
+        target: 0.95
+    ```
+
+=== "Python"
+
+    ```python
+    pipeline = pipeline.map(
+        name="triage",
+        model="gpt-4o",
+        prompt="What is this support ticket about? {{ input.text }}",
+        output={"schema": {"topic": "enum[billing, bug, feature request, other]"}},
+        cascade={"proxy_model": "gpt-4o-mini", "target": 0.95},
+    )
+    ```
+
+The enum can have 2 to 9 labels, and `accuracy` is the only guarantee. For a yes/no
+output, use a [filter](filter.md#model-cascade-cost-reduction). See
+[Model Cascades with BARGAIN](../optimization/cascades.md#map-with-an-enum-output) for
+details and limits.
 
 ### Input Truncation
 

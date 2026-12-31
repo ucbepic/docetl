@@ -308,7 +308,7 @@ class ResolveOperation(BaseOperation, CascadeMixin):
             )
             return bool(is_match), cost
 
-        result, cost = self._run_binary_cascade(
+        result, cost = self._run_cascade(
             items=pair_items,
             render_messages=render_messages,
             proxy_labels=[True, False],

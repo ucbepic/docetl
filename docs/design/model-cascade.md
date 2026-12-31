@@ -4,8 +4,8 @@ Based on **BARGAIN**: Sepanta Zeighami, Shreya Shankar, Aditya Parameswaran.
 ["Cut Costs, Not Accuracy: LLM-Powered Data Processing with Guarantees."](https://arxiv.org/abs/2509.02896)
 *ACM SIGMOD 2026.* ([code](https://github.com/ucbepic/BARGAIN))
 
-Status: complete — engine, proxy logprob path, filter / resolve / equijoin
-wiring, caching + cost reporting + user docs at `docs/optimization/cascades.md`.
+Status: complete — engine, proxy logprob path, filter / resolve / equijoin /
+map(enum) wiring, caching + cost reporting + user docs at `docs/optimization/cascades.md`.
 Owner: (you)
 Branch: `claude/zen-maxwell-OPO34`
 
@@ -96,8 +96,9 @@ metric-space.
     label_budget: 300
 ```
 
-Defaults if `guarantee` is omitted: filter→recall,
-resolve/equijoin→precision.
+Defaults if `guarantee` is omitted: filter→recall, map(enum)→accuracy,
+resolve/equijoin→precision. map(enum) supports accuracy only: it has no positive
+class.
 
 ## Architecture / where it hooks in
 

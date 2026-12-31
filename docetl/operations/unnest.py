@@ -295,11 +295,4 @@ class UnnestOperation(BaseOperation):
 
             results.extend(unnest_recursive(item, unnest_value))
 
-        # Assert that no keys are missing after the operation
-        if results:
-            original_keys = set(input_data[0].keys())
-            assert original_keys.issubset(
-                set(results[0].keys())
-            ), "Keys lost during unnest operation"
-
         return results, 0

@@ -171,3 +171,8 @@ def test_frame_collect_unnests_nested_path():
         {"user": {"tags": "a", "id": 7}},
         {"user": {"tags": "b", "id": 7}},
     ]
+
+
+def test_dropped_first_row_may_have_keys_later_rows_lack(runner):
+    rows = [{"tags": [], "note": "only on this row"}, {"tags": ["a"]}]
+    assert execute(runner, rows, "tags") == [{"tags": "a"}]

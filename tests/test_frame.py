@@ -595,6 +595,21 @@ def test_read_dir_reads_files_as_text(tmp_path):
     assert len(out) == 3 and all(r["words"] == 2 for r in out)
 
 
+def test_read_dir_accepts_trailing_slash(tmp_path):
+    folder = tmp_path / "reports"
+    folder.mkdir()
+    (folder / "a.txt").write_text("alpha doc")
+    (folder / "b.txt").write_text("beta doc")
+
+    out = (
+        docetl.read_dir(f"{folder}/")
+        .code_map("wc", code="def transform(doc): return {'fields': sorted(doc)}")
+        .collect()
+    )
+    assert [r.get("text") for r in out] == ["alpha doc", "beta doc"]
+    assert out[0]["fields"] == ["filename", "path", "text"]
+
+
 def test_save_output_csv_empty_and_ragged_rows(tmp_path):
     """CSV save handles zero rows (#484) and keys missing from the first row."""
     from rich.console import Console

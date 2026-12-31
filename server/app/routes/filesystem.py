@@ -1,5 +1,6 @@
 import csv
 import json
+import locale
 import os
 import shutil
 from io import StringIO
@@ -275,7 +276,7 @@ async def write_pipeline_config(request: PipelineConfigRequest):
         file_path = resolve_storage_child(
             config_dir, f"{request.name}.yaml", "pipeline filename"
         )
-        with file_path.open("w") as f:
+        with file_path.open("w", encoding="utf-8") as f:
             f.write(request.config)
 
         return {
@@ -367,8 +368,13 @@ async def load_workspace(workspace_id: str):
         )
         if not workspace_file.is_file():
             raise HTTPException(status_code=404, detail="Workspace not found")
-        with workspace_file.open("r") as f:
-            content = f.read()
+        try:
+            content = workspace_file.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            # Saved earlier in the platform encoding, e.g. cp1252 on Windows
+            content = workspace_file.read_text(
+                encoding=locale.getpreferredencoding(False)
+            )
         return {"content": content}
     except HTTPException:
         raise
@@ -385,7 +391,7 @@ async def save_workspace(workspace_id: str, request: WorkspaceSaveRequest):
         namespace_dir = get_namespace_dir(workspace_id)
         namespace_dir.mkdir(parents=True, exist_ok=True)
         workspace_file = resolve_storage_path(namespace_dir / "workspace.yaml")
-        with workspace_file.open("w") as f:
+        with workspace_file.open("w", encoding="utf-8") as f:
             f.write(request.content)
         return {"ok": True}
     except HTTPException:

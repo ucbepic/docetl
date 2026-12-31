@@ -113,6 +113,20 @@ def test_parse_confidence_monotone_in_gap():
     assert p_large > p_small
 
 
+def test_parse_confidence_is_against_the_closest_rival():
+    # A toss-up between two of three labels is less sure than a clear answer.
+    menu = {"1": "a", "2": "b", "3": "c"}
+    toss_up, clear = (
+        APIWrapper._parse_logprob_response(
+            make_response("1", [_alt(str(i), lp) for i, lp in enumerate(logps, 1)]),
+            menu,
+        )[1]
+        for logps in ((-0.69, -0.70, -20.0), (-0.01, -5.3, -5.3))
+    )
+    assert toss_up == pytest.approx(0.5, abs=0.01)
+    assert clear > 0.8
+
+
 def test_parse_raises_when_no_logprobs():
     resp = SimpleNamespace(choices=[SimpleNamespace(logprobs=None)])
     with pytest.raises(ValueError, match="logprobs"):

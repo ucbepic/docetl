@@ -61,7 +61,7 @@ class _ProxyAdapter(_BargainProxy):
         console=None,
         max_threads: int = 1,
     ):
-        super().__init__(verbose=False)
+        super().__init__(verbose=False, max_workers=max_threads)
         self._predict_fn = predict_fn
         self._positive_label = positive_label
         self._console = console
@@ -121,7 +121,7 @@ class _OracleAdapter(_BargainOracle):
         console=None,
         max_threads: int = 1,
     ):
-        super().__init__(verbose=False)
+        super().__init__(verbose=False, max_workers=max_threads)
         self._predict_fn = predict_fn
         self._positive_label = positive_label
         self._console = console
@@ -190,7 +190,9 @@ class CascadeSpec:
     label_budget: int = (
         400  # oracle calls for threshold learning (precision/recall; not used by precision+recall, which adapts)
     )
-    positive_label: Hashable = True  # which label counts as "positive" (P/R)
+    # Which label counts as "positive" (P/R). None keeps the labels as they are,
+    # for more than two of them; only the accuracy guarantee is defined then.
+    positive_label: Hashable = True
     negative_label: Hashable = False  # label assigned to non-positive items (P/R)
     n_thresholds: int = 20  # candidate thresholds considered (accuracy/precision)
     seed: Optional[int] = 0
@@ -244,6 +246,11 @@ class CategoricalCascade:
                 f"unknown guarantee {spec.guarantee!r}; "
                 f"expected one of {self._VALID_GUARANTEES}"
             )
+        if spec.positive_label is None and spec.guarantee != "accuracy":
+            raise GuaranteeNotSupportedError(
+                f"guarantee {spec.guarantee!r} needs a positive label; without one "
+                "only 'accuracy' is defined"
+            )
         if not (0 < spec.target < 1):
             raise ValueError("target must be in (0, 1)")
         if not (0 < spec.delta < 1):
@@ -254,6 +261,7 @@ class CategoricalCascade:
         self._console = console
         self._max_threads = max_threads
         self.proxy_scores: list[float] = []
+        self.proxy_labels: list = []
 
     def run(self, items: list) -> CascadeResult:
         spec = self.spec
@@ -299,7 +307,12 @@ class CategoricalCascade:
         else:
             result = self._run_recall(items, proxy, oracle)
 
-        self.proxy_scores = self._extract_proxy_scores(proxy)
+        if spec.positive_label is None:
+            predictions = [proxy.preds_dict[i] for i in range(len(items))]
+            self.proxy_labels = [label for label, _ in predictions]
+            self.proxy_scores = [score for _, score in predictions]
+        else:
+            self.proxy_scores = self._extract_proxy_scores(proxy)
         return result
 
     @staticmethod

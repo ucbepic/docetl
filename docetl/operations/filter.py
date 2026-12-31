@@ -4,14 +4,12 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from litellm.utils import ModelResponse
 from pydantic import Field, model_validator
 
 from docetl.operations.base import Cardinality
 from docetl.operations.map import MapOperation
 from docetl.operations.utils import strict_render
 from docetl.operations.utils.api import (
-    OutputMode,
     decision_noul_options,
     uses_decision_model,
 )
@@ -241,7 +239,8 @@ class FilterOperation(MapOperation, CascadeMixin):
             model = self.config.get("model") or self.default_model
             if uses_decision_model(self.config, model):
                 return self._execute_decision(input_data, model)
-            return super().execute(input_data)
+            # Not super().execute(): the build phase must not run the cascade.
+            return self._execute(input_data, dict(self.config))
         finally:
             self._filter_is_build = previous_state
 
@@ -344,11 +343,6 @@ class FilterOperation(MapOperation, CascadeMixin):
             return [], 0.0
 
         oracle_model = self.config.get("model") or self.default_model
-        schema = self.config["output"]["schema"]
-        structured_mode = (
-            self.config.get("output", {}).get("mode")
-            == OutputMode.STRUCTURED_OUTPUT.value
-        )
 
         def render_messages(item: dict) -> list[dict[str, str]]:
             rendered = strict_render(self.config["prompt"], {"input": item})
@@ -364,31 +358,12 @@ class FilterOperation(MapOperation, CascadeMixin):
             if oracle_is_decision:
                 # Decision models have no chat-completion endpoint.
                 return self._decision_predict(item, oracle_model)
-            if self.runner.is_cancelled:
-                raise asyncio.CancelledError("Operation was cancelled")
-            llm_result = self.runner.api.call_llm(
-                oracle_model,
-                "filter",
-                render_messages(item),
-                schema,
-                timeout_seconds=self.config.get("timeout", 120),
-                max_retries_per_timeout=self.config.get("max_retries_per_timeout", 2),
-                bypass_cache=self.config.get("bypass_cache", self.bypass_cache),
-                litellm_completion_kwargs=self.config.get(
-                    "litellm_completion_kwargs", {}
-                ),
-                op_config=self.config,
+            parsed, cost = self._call_oracle(
+                "filter", oracle_model, render_messages(item)
             )
-            response = llm_result.response
-            if isinstance(response, ModelResponse):
-                parsed = self.runner.api.parse_llm_response(
-                    response, schema=schema, use_structured_output=structured_mode
-                )[0]
-            else:
-                parsed = response
-            return bool(parsed.get(self._filter_key)), llm_result.total_cost
+            return bool(parsed.get(self._filter_key)), cost
 
-        result, cost = self._run_binary_cascade(
+        result, cost = self._run_cascade(
             items=input_data,
             render_messages=render_messages,
             proxy_labels=[True, False],

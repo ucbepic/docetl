@@ -1598,7 +1598,8 @@ Your main result must be sent via send_output. The updated_scratchpad is only fo
             # confident (gpt-4o-mini routinely returns logprobs of 0 vs -25
             # for binary classification, making raw/softmax probs degenerate).
             # Scale=3 maps a ~6-nat gap to the 0.12–0.88 range.
-            gap = logps[best] - min(logps)
+            # With more than two labels, the closest rival decides how sure it is.
+            gap = logps[best] - sorted(logps)[-2]
             prob = 1.0 / (1.0 + math.exp(-gap / 3.0))
         else:
             prob = min(math.exp(logps[0]), 0.99)

@@ -548,7 +548,7 @@ Setting `model` to a decision model dispatches the filter directly to `litellm.s
 
 ### Model Cascades with BARGAIN (`cascade:`)
 
-For binary operators (`filter`, `resolve`, `equijoin`), an opt-in `cascade:` block runs a cheap **proxy** on all items, calibrates a confidence threshold on `<= label_budget` **oracle** labels (the operator's `model` or `comparison_model`), trusts confident proxy predictions, and escalates only uncertain items — preserving a **statistical guarantee** with probability `1 - delta`.
+For binary operators (`filter`, `resolve`, `equijoin`) and a `map` with one enum output (2 to 9 labels, chat-model proxy, `accuracy` guarantee only), an opt-in `cascade:` block runs a cheap **proxy** on all items, calibrates a confidence threshold on `<= label_budget` **oracle** labels (the operator's `model` or `comparison_model`), trusts confident proxy predictions, and escalates only uncertain items — preserving a **statistical guarantee** with probability `1 - delta`.
 
 **YAML (decision model proxy → frontier LLM oracle):**
 ```yaml

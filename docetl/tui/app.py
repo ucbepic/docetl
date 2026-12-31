@@ -269,7 +269,7 @@ class DocetlTUI(App):
                         f" {int(100 * op.completed / op.total)}%", style="yellow"
                     )
                 budget = ci.get("label_budget")
-                if budget:
+                if budget and ci.get("guarantee") != "accuracy":
                     oracle_line.append(f" (budget {budget})", style="grey42")
                 oc = ci.get("oracle_cost", 0)
                 if oc:
@@ -641,7 +641,7 @@ def _render_cascade_info(info: dict) -> Text:
     is_calibrated = guarantee in ("precision", "recall")
 
     t.append(
-        f"  proxy   {info['proxy_model']}  " f"{info['proxy_calls']:,} scored",
+        f"  proxy   {info['proxy_model']}  {info['proxy_calls']:,} scored",
         style="cyan",
     )
     if proxy_cost:
@@ -656,9 +656,10 @@ def _render_cascade_info(info: dict) -> Text:
             style="cyan",
         )
     elif info.get("oracle_model"):
-        budget = info.get("label_budget", "?")
+        budget = f" (budget {info.get('label_budget', '?')})"
         t.append(
-            f"  oracle  {info['oracle_model']}  sampling… (budget {budget})\n",
+            f"  oracle  {info['oracle_model']}  sampling…"
+            f"{'' if guarantee == 'accuracy' else budget}\n",
             style="cyan",
         )
 
@@ -727,6 +728,16 @@ def _render_cascade_doc(cascade_info: dict, output_idx: int) -> Text:
         score = proxy_scores[input_idx]
         t.append("cascade\n", style="bold magenta")
 
+        if not cascade_info.get("is_binary", True):
+            # One of several labels: the row itself shows the final one.
+            t.append("  proxy said:  ", style="dim")
+            t.append(f"{proxy_labels[input_idx]}  ({score:.0%})\n")
+            t.append("  decided by:  ", style="dim")
+            if input_idx < len(escalated) and escalated[input_idx]:
+                t.append("oracle\n", style="cyan")
+            else:
+                t.append("proxy\n", style="green")
+            return t
         if input_idx < len(proxy_labels):
             proxy_label = bool(proxy_labels[input_idx])
         else:

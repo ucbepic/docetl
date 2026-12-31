@@ -7,6 +7,7 @@ import base64
 import copy
 import re
 from concurrent.futures import ThreadPoolExecutor
+from textwrap import shorten
 from typing import Any, Callable
 
 import requests
@@ -24,6 +25,12 @@ from docetl.operations.utils import (
     validate_output_types,
 )
 from docetl.operations.utils.api import OutputMode
+from docetl.operations.utils.cascade_runner import (
+    CascadeConfig,
+    CascadeMixin,
+    _resolve_proxy_mode,
+)
+from docetl.operations.utils.validation import convert_val
 from docetl.progress.tracker import active_tracker
 from docetl.utils import (
     ensure_non_jinja_prompt_confirmed,
@@ -32,8 +39,32 @@ from docetl.utils import (
     has_jinja_syntax,
 )
 
+# Map options that the cascade path does not honor. They are rejected rather than
+# silently ignored.
+_CASCADE_UNSUPPORTED_OPTIONS = (
+    "agent",
+    "batch_prompt",
+    "calibrate",
+    "enable_observability",
+    "flush_partial_results",
+    "gleaning",
+    "manually_fix_errors",
+    "optimize",
+    "pdf_url_key",
+    "retriever",
+    "skip_on_error",
+    "validate",
+)
 
-class MapOperation(BaseOperation):
+
+def _enum_labels(output_type: Any) -> list[str]:
+    """The labels of an ``enum[...]`` output type, or an empty list."""
+    if not str(output_type).strip().lower().startswith("enum["):
+        return []
+    return list(convert_val(output_type)["enum"])
+
+
+class MapOperation(BaseOperation, CascadeMixin):
     class schema(BaseOperation.schema):
         type: str = "map"
         output: dict[str, Any] | None = None
@@ -58,6 +89,7 @@ class MapOperation(BaseOperation):
         # Calibration parameters
         calibrate: bool = False
         num_calibration_docs: int = Field(10, gt=0)
+        cascade: CascadeConfig | None = None
 
         @field_validator("batch_prompt")
         def validate_batch_prompt(cls, v):
@@ -112,6 +144,46 @@ class MapOperation(BaseOperation):
                 if self.output and not self.output.get("schema"):
                     raise ValueError("Missing 'schema' in 'output' configuration")
 
+            return self
+
+        @model_validator(mode="after")
+        def validate_cascade_inputs(self) -> Any:
+            if self.cascade is None:
+                return self
+            output = self.output or {}
+            types = list((output.get("schema") or {}).values())
+            labels = _enum_labels(types[0]) if len(types) == 1 else []
+            # The proxy answers with one digit from a menu, hence at most 9.
+            labels_ok = all(labels) and 2 <= len(set(labels)) == len(labels) <= 9
+            if not self.prompt or not labels_ok:
+                raise ValueError(
+                    "cascade on a map needs a 'prompt' and exactly one output key of "
+                    "type enum with 2 to 9 different labels, e.g. "
+                    "'enum[billing, technical, other]'. For a yes/no output, use "
+                    "a filter with cascade."
+                )
+            if self.cascade.guarantee not in (None, "accuracy"):
+                raise ValueError(
+                    f"cascade.guarantee '{self.cascade.guarantee}' needs a positive "
+                    "class, which an enum does not have. Use 'accuracy' for a map."
+                )
+            mode = _resolve_proxy_mode(self.cascade.model_dump())
+            if mode != "logprob":
+                raise ValueError(
+                    f"cascade.proxy_model '{self.cascade.proxy_model}' resolves to "
+                    f"proxy_mode '{mode}', which only answers yes/no questions. Use "
+                    "a chat model as the proxy of a map."
+                )
+            options = {**(self.model_extra or {}), **dict(self)}
+            options["validate"] = self.validation_rules
+            bad = [name for name in _CASCADE_UNSUPPORTED_OPTIONS if options.get(name)]
+            if (output.get("n") or 1) != 1:
+                bad.append("output.n")
+            if bad:
+                raise ValueError(
+                    f"cascade cannot be combined with {', '.join(bad)}. Remove the "
+                    "cascade block or these options."
+                )
             return self
 
     def __init__(
@@ -341,7 +413,58 @@ Reference anchors:"""
 
         The method uses parallel processing to improve performance.
         """
+        if self.config.get("cascade"):
+            return self._execute_cascade(input_data)
         return self._execute(input_data, dict(self.config))
+
+    def _execute_cascade(self, input_data: list[dict]) -> tuple[list[dict], float]:
+        """Label every row through a guarantee-bearing proxy/oracle cascade.
+
+        Only for a map whose output is one enum (see ``validate_cascade_inputs``).
+        The labels match the oracle's on at least ``target`` of the rows, with
+        probability ``1 - delta``.
+        """
+        input_data = input_data[: self.config.get("limit")]
+        if not input_data:
+            return [], 0.0
+
+        ((key, output_type),) = self.config["output"]["schema"].items()
+        labels = _enum_labels(output_type)
+        oracle_model = self.config.get("model") or self.default_model
+
+        def render_messages(item: dict) -> list[dict[str, str]]:
+            rendered = strict_render(self.config["prompt"], {"input": item})
+            return [{"role": "user", "content": rendered}]
+
+        def oracle_predict(item: dict) -> tuple[str, float]:
+            parsed, cost = self._call_oracle(
+                "map",
+                oracle_model,
+                render_messages(item),
+                is_valid=lambda output: output.get(key) in labels,
+            )
+            if parsed.get(key) not in labels:
+                raise ValueError(
+                    f"The oracle answered {parsed.get(key)!r} for '{key}', which is "
+                    f"not one of {labels}. Row: {shorten(str(item), 200)}"
+                )
+            return parsed[key], cost
+
+        result, cost = self._run_cascade(
+            items=input_data,
+            render_messages=render_messages,
+            proxy_labels=labels,
+            oracle_predict=oracle_predict,
+            default_guarantee="accuracy",
+            positive_label=None,
+            negative_label=None,
+            op_label="map",
+        )
+        drop_keys = self.config.get("drop_keys") or []
+        return [
+            {k: v for k, v in {**item, key: label}.items() if k not in drop_keys}
+            for item, label in zip(input_data, result.labels)
+        ], cost
 
     def _execute(
         self, input_data: list[dict], operation_config: dict[str, Any]

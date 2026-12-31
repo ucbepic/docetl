@@ -9,7 +9,7 @@ optimizers for improving them:
   data, scores them with an evaluation function you write, and returns the
   best ones. You run it once, before your real runs.
 - **[Model cascades](cascades.md)** reduce the cost of a single `filter`,
-  `resolve`, or `equijoin`: a cheap model answers the easy items and the
+  `resolve`, `equijoin`, or `map` with an enum output: a cheap model answers the easy items and the
   expensive model only sees the hard ones, with a statistical guarantee on
   quality. They run as part of normal execution — there is no separate step.
 
@@ -20,8 +20,8 @@ so the map only processes rows the filter keeps. On by default.
 
 **Recommendation:** use MOAR when you can write an evaluation function and
 can wait — it runs the pipeline many times on data samples, so a search takes
-tens of minutes. Use a cascade when one expensive `filter`, `resolve`, or
-`equijoin` dominates your cost; it adds no extra runs. You can use both in
+tens of minutes. Use a cascade when one expensive `filter`, `resolve`,
+`equijoin`, or enum `map` dominates your cost; it adds no extra runs. You can use both in
 the same pipeline. We plan to merge the two into one optimizer.
 
 ## Running MOAR

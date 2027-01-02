@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ from rich.panel import Panel
 from docetl.agents import get_agent_tool_names
 from docetl.console import get_console
 from docetl.containers import build_operation_graph
-from docetl.dataset import DataLoader, create_parsing_tool_map
+from docetl.dataset import DataLoader, create_parsing_tool_map, dataset_content_hash
 from docetl.display import format_execution_summary, format_query_plan
 from docetl.operations import get_operation
 from docetl.operations.utils import APIWrapper
@@ -253,12 +254,21 @@ class DSLRunner:
                 return op_cfg
             return {**op_cfg, "model": self.default_model}
 
+        @functools.cache
+        def content_hash(name: str) -> str | None:
+            return dataset_content_hash(datasets.get(name))
+
         def input_token(name: str | None) -> dict | None:
             if name is None:
                 return None
             if name in step_final_hash:
                 return {"step": name, "hash": step_final_hash[name]}
-            return {"dataset": name, "config": datasets.get(name)}
+            token = {"dataset": name, "config": datasets.get(name)}
+            # The config only names a file, so rows edited in place would
+            # otherwise keep the hash and load the old checkpoint.
+            if content := content_hash(name):
+                token["content"] = content
+            return token
 
         for step in self.pipeline.steps:
             digest = hashlib.sha256()

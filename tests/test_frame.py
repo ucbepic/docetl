@@ -277,6 +277,76 @@ class TestCheckpointSafety:
         assert first[0]["y"] == 2
         assert second[0]["y"] == 10
 
+    @pytest.mark.parametrize("source", ["json", "csv", "dir"])
+    def test_file_edit_invalidates_checkpoint(self, tmp_path, source):
+        _config.intermediate_dir = str(tmp_path / "ckpt")
+        runs = tmp_path / "runs.log"
+        path = tmp_path / ("docs" if source == "dir" else f"docs.{source}")
+
+        def write(texts):
+            if source == "json":
+                path.write_text(json.dumps([{"text": t} for t in texts]))
+            elif source == "csv":
+                path.write_text("\n".join(["text", *texts]))
+            else:
+                path.mkdir(exist_ok=True)
+                for i, text in enumerate(texts):
+                    (path / f"{i}.txt").write_text(text)
+
+        def collect():
+            frame = getattr(docetl, f"read_{source}")(str(path)).code_map(
+                "upper",
+                code=(
+                    "def transform(doc):\n"
+                    f"    open({str(runs)!r}, 'a').write('x')\n"
+                    "    return {'y': doc['text'].upper()}"
+                ),
+            )
+            return [row["y"] for row in frame.collect()]
+
+        write(["a", "b"])
+        assert collect() == ["A", "B"]
+        # Same bytes written again: the checkpoint is still used.
+        write(["a", "b"])
+        assert collect() == ["A", "B"]
+        assert len(runs.read_text()) == 2
+        write(["a", "c", "d"])
+        assert collect() == ["A", "C", "D"]
+
+    def test_dataframe_edit_invalidates_checkpoint(self, tmp_path):
+        import pandas as pd
+
+        from docetl.runner import DSLRunner
+
+        def run(text):
+            # str(DataFrame) cuts long cells, so both frames print the same.
+            runner = DSLRunner(
+                {
+                    "datasets": {
+                        "d": {"type": "memory", "path": pd.DataFrame({"text": [text]})}
+                    },
+                    "operations": [
+                        {
+                            "name": "last",
+                            "type": "code_map",
+                            "code": "def transform(doc): return {'y': doc['text'][-1]}",
+                        }
+                    ],
+                    "pipeline": {
+                        "steps": [{"name": "s", "input": "d", "operations": ["last"]}],
+                        "output": {
+                            "type": "file",
+                            "path": str(tmp_path / "out.json"),
+                            "intermediate_dir": str(tmp_path / "ckpt"),
+                        },
+                    },
+                }
+            )
+            return runner.run()[0][0]["y"]
+
+        assert run("x" * 200 + "1") == "1"
+        assert run("x" * 200 + "2") == "2"
+
     def test_upstream_step_change_invalidates_downstream(self, tmp_path):
         _config.intermediate_dir = str(tmp_path / "ckpt")
         data = [{"x": 1}]

@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -68,6 +70,47 @@ def _read_file_as_text(path: str) -> str | None:
 
         DOCETL_CONSOLE.log(f"[yellow]Skipping unreadable file {path}: {e}[/yellow]")
         return None
+
+
+def _list_dir_files(path: str) -> list[str]:
+    """Paths of the non-hidden files under *path*, recursively, in sorted order."""
+    files: list[str] = []
+    for root, dirs, names in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        files.extend(os.path.join(root, n) for n in names if not n.startswith("."))
+    return sorted(files)
+
+
+def dataset_content_hash(config: dict[str, Any] | None) -> str | None:
+    """Hash the data that a dataset config points to but does not contain.
+
+    Covers the bytes of a file or directory and the cells of a DataFrame
+    (whose string form is abbreviated). Returns ``None`` for an in-memory
+    list, which is already part of the config. A file that cannot be read
+    is skipped here; loading the dataset reports it.
+    """
+    path = (config or {}).get("path")
+    digest = hashlib.sha256()
+    if isinstance(path, pd.DataFrame):
+        cells = [list(path.columns), *path.itertuples(index=False, name=None)]
+        digest.update(
+            json.dumps(
+                cells, default=lambda v: v.tolist() if hasattr(v, "tolist") else str(v)
+            ).encode()
+        )
+    elif isinstance(path, str):
+        for name in _list_dir_files(path) if os.path.isdir(path) else [path]:
+            file_digest = hashlib.sha256(os.fsencode(name))
+            try:
+                with open(name, "rb") as f:
+                    while chunk := f.read(1 << 20):
+                        file_digest.update(chunk)
+            except OSError:
+                continue
+            digest.update(file_digest.digest())
+    else:
+        return None
+    return digest.hexdigest()
 
 
 def create_parsing_tool_map(
@@ -308,8 +351,6 @@ class DataLoader:
         _, ext = os.path.splitext(self.path_or_data.lower())
 
         if ext == ".json":
-            import json
-
             with open(self.path_or_data, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             if limit is not None:
@@ -357,12 +398,7 @@ class DataLoader:
 
     def _dir_rows(self) -> Iterator[dict]:
         """Yield readable files in path order before applying any sampling limit."""
-        files = []
-        for root, dirs, names in os.walk(self.path_or_data):
-            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
-            files.extend(os.path.join(root, n) for n in names if not n.startswith("."))
-        files.sort()
-        for path in files:
+        for path in _list_dir_files(self.path_or_data):
             text = _read_file_as_text(path)
             if text is not None:
                 yield {

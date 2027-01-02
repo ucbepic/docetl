@@ -430,6 +430,7 @@ Return only the JSON object with your patterns, no explanatory text.
             {
                 "extraction_instructions": extraction_instructions,
                 "text_content": text_content,
+                "retrieval_context": retrieval_context,
             },
         )
         # Prepare messages for LLM
@@ -465,7 +466,12 @@ Return only the JSON object with your patterns, no explanatory text.
             for pattern in patterns:
                 try:
                     matches = re.findall(pattern, text_content, re.DOTALL)
-                    extracted_texts.extend(matches)
+                    # A pattern with several groups yields a tuple per match
+                    for match in matches:
+                        if isinstance(match, tuple):
+                            extracted_texts.extend(match)
+                        else:
+                            extracted_texts.append(match)
                 except re.error as e:
                     if self.config.get("skip_on_error", True):
                         self.console.log(

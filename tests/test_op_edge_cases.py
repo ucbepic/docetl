@@ -3,6 +3,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from docetl.operations.equijoin import EquijoinOperation
 from docetl.operations.extract import ExtractOperation
 from docetl.operations.link_resolve import LinkResolveOperation
@@ -176,6 +178,51 @@ def test_extract_line_ranges_keep_spaces_between_wrapped_lines():
     out, _ = op.execute([{"text": text}])
 
     assert out[0]["text_extracted_ex"] == text
+
+
+@pytest.mark.parametrize(
+    "pattern, expected",
+    [
+        (r"\d{4}-\d{2}-\d{2}", "2024-01-05\n\n2024-03-09"),
+        (r"(\d{4})-\d{2}-\d{2}", "2024"),
+        # Empty strings (the unused group) are dropped.
+        (r"(Jan \d+)|(\d{4}-01-\d{2})", "2024-01-05"),
+        (r"(\w+): (\d{4}-\d{2}-\d{2})", "start\n\n2024-01-05\n\nend\n\n2024-03-09"),
+    ],
+)
+def test_extract_regex_strategy(pattern, expected):
+    """The regex strategy must render its prompt and apply the LLM's
+    patterns, including ones with several capture groups."""
+    prompts = []
+
+    class RegexAPI:
+        def call_llm(self, *args, **kwargs):
+            prompts.append(kwargs["messages"][0]["content"])
+            return SimpleNamespace(response=None, total_cost=1.0)
+
+        def parse_llm_response(self, *args, **kwargs):
+            return [{"patterns": [pattern]}]
+
+    runner = SimpleNamespace(config={}, api=RegexAPI(), is_cancelled=False)
+    op = ExtractOperation(
+        runner,
+        {
+            "name": "ex",
+            "type": "extract",
+            "prompt": "Extract the dates from {{ input.text }}",
+            "document_keys": ["text"],
+            "extraction_method": "regex",
+            "skip_on_error": False,
+        },
+        "gpt-4o-mini",
+        max_threads=2,
+    )
+
+    out, cost = op.execute([{"text": "start: 2024-01-05, end: 2024-03-09"}])
+
+    assert out[0]["text_extracted_ex"] == expected
+    assert cost == 1.0
+    assert "start: 2024-01-05" in prompts[0]
 
 
 def test_resolve_compares_every_pair_when_a_batch_is_refilled(runner, monkeypatch):
